@@ -153,7 +153,7 @@ Useful options:
 | `--width N --height N` | Manual rectangular center crop |
 | `--capture METHOD` | `dxgi` (default), `wgc`, or `gdi`; see the descriptions above |
 | `--list-capture-methods` | Print capture methods and descriptions without starting capture |
-| `--fps N` | Maximum send rate; zero sends available DXGI/WGC frames, while GDI polls at 60 FPS |
+| `--fps N` | Maximum send rate from 1e-9 to 1000 FPS. Zero sends available DXGI/WGC frames, while GDI polls at 60 FPS. |
 | `--output N` | Display index reported by `--list-outputs` |
 | `--port N` | Receiver UDP frame port; default 5000 |
 | `--pixel-format FORMAT` | Send `bgra` (default) or packed `rgb24` |
@@ -230,3 +230,16 @@ reports cursor position, visibility, physical display/crop geometry and an
 associated frame sequence. It does not move the mouse. Feedback continues on a
 static desktop and before the first crop request. No additional command-line
 option is required. See [the protocol](docs/PROTOCOL.md).
+
+## Continuous integration
+
+`Sender CI` requires the Windows x64 Debug and Release builds plus the portable
+Linux checks. Tests exercise the same settings parser as the GUI and CLI,
+assert CLI exit codes and diagnostics, and verify that a short or failed UDP
+fragment aborts the current frame and allows the next one to be sent. Notification
+tests cover both a frame arriving and a capture source closing. Actions retains
+JUnit results and CTest logs on failure.
+
+Validate real DXGI, Windows Graphics Capture, and GDI sessions on Windows 10/11
+with an interactive desktop. Check display resize and removal, capture permissions,
+stop and restart, and a complete stream to Receiver during disconnects and packet loss.

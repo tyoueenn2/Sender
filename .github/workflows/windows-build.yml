@@ -3,6 +3,7 @@ name: Windows build
 on:
   push:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   protocol:
-    name: Resolution and cursor protocol / ${{ matrix.configuration }}
+    name: Portable settings, capture and protocol / ${{ matrix.configuration }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
@@ -25,10 +26,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure protocol tests without Windows capture
         run: cmake -S . -B build/protocol-tests -DFRAME_SENDER_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
-      - name: Build resolution and cursor geometry codecs
+      - name: Build portable settings, capture and wire tests
         run: cmake --build build/protocol-tests --parallel 2
-      - name: Verify tokens, signed coordinates, bounds and malformed packets
-        run: ctest --test-dir build/protocol-tests --output-on-failure --no-tests=error --output-junit protocol.xml
+      - name: Run portable regressions
+        run: ctest --test-dir build/protocol-tests --timeout 30 --output-on-failure --no-tests=error --output-junit protocol.xml
       - name: Keep protocol diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,11 +54,10 @@ jobs:
         run: cmake --preset windows-release
       - name: Build CLI, native GUI and capture engine
         run: cmake --build build --config ${{ matrix.configuration }} --parallel 2
-      - name: Smoke test and cursor protocol regression checks
-        run: |
-          .\build\${{ matrix.configuration }}\frame_sender.exe --version
-          .\build\${{ matrix.configuration }}\frame_sender.exe --self-test
-          ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure --no-tests=error --output-junit windows.xml
+      - name: Check version command exits successfully
+        run: .\build\${{ matrix.configuration }}\frame_sender.exe --version
+      - name: Run CLI, GUI and portable regression checks
+        run: ctest --test-dir build -C ${{ matrix.configuration }} --timeout 30 --output-on-failure --no-tests=error --output-junit windows.xml
       - name: Package Release build
         if: matrix.configuration == 'Release'
         run: cpack --config build\CPackConfig.cmake -C Release -G ZIP -B dist
@@ -77,3 +77,17 @@ jobs:
             build/Testing/Temporary/
             build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
+
+  required:
+    name: Sender CI
+    if: always()
+    needs: [protocol, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every validation job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
