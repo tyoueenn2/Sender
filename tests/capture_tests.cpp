@@ -2,6 +2,7 @@
 #include "../src/frame_notification.hpp"
 
 #include <algorithm>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -62,6 +63,25 @@ int main() {
         notification.close();
         check(notification.wait(idle.sequence, FrameNotification::Clock::now()).closed,
               "Closure did not satisfy the wait predicate");
+        for (bool close : {false, true}) {
+            FrameNotification live;
+            std::promise<void> entered;
+            auto ready = entered.get_future();
+            auto waiter = std::async(std::launch::async, [&] {
+                entered.set_value();
+                return live.wait(0, FrameNotification::Clock::now() + std::chrono::seconds(4));
+            });
+            ready.wait();
+            if (close)
+                live.close();
+            else
+                live.frame_arrived();
+            check(waiter.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+                  "Capture did not wake for a producer notification");
+            const auto result = waiter.get();
+            check(result.closed == close && result.sequence == (close ? 0 : 1),
+                  "Capture woke with the wrong producer state");
+        }
         std::cout << "Capture selection, descriptions and exact center-crop geometry passed\n";
         return 0;
     } catch (const std::exception& error) {

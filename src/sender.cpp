@@ -18,6 +18,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include "capture_options.hpp"
 #include "frame_notification.hpp"
+#include "frame_wire.hpp"
 #include "sender.hpp"
 #include "resolution.hpp"
 #include "cursor.hpp"
@@ -46,13 +47,11 @@
 
 using Microsoft::WRL::ComPtr;
 
-#ifndef FRAME_SENDER_VERSION
-#define FRAME_SENDER_VERSION "development"
-#endif
-
 namespace {
-constexpr uint16_t frame_stride = 1352;
-constexpr size_t frame_header_size = 48;
+using frame_sender::CapturedFrame;
+using frame_sender::encode_frame_header;
+using frame_sender::frame_header_size;
+using frame_sender::frame_stride;
 
 class HrError : public std::runtime_error {
   public:
@@ -72,20 +71,7 @@ void checked(HRESULT hr, const char* action) {
         throw HrError(hr, action);
 }
 
-void put16(uint8_t* p, uint16_t value) {
-    p[0] = uint8_t(value >> 8);
-    p[1] = uint8_t(value);
-}
-
-void put32(uint8_t* p, uint32_t value) {
-    put16(p, uint16_t(value >> 16));
-    put16(p + 2, uint16_t(value));
-}
-
-void put64(uint8_t* p, uint64_t value) {
-    put32(p, uint32_t(value >> 32));
-    put32(p + 4, uint32_t(value));
-}
+using cursor_protocol::put64;
 
 uint16_t get16(const uint8_t* p) {
     return uint16_t(uint16_t(p[0]) << 8 | p[1]);
@@ -138,121 +124,7 @@ std::string utf8(const wchar_t* value) {
 }
 
 using frame_sender::Options;
-
-unsigned integer(const std::string& text, const char* name, unsigned maximum) {
-    size_t used = 0;
-    unsigned long value = 0;
-    try {
-        value = std::stoul(text, &used);
-    } catch (...) {
-        throw std::runtime_error(std::string("Invalid ") + name + ": " + text);
-    }
-    if (used != text.size() || value > maximum)
-        throw std::runtime_error(std::string("Invalid ") + name + ": " + text);
-    return unsigned(value);
-}
-
-double real(const std::string& text, const char* name, double maximum) {
-    size_t used = 0;
-    double value = 0;
-    try {
-        value = std::stod(text, &used);
-    } catch (...) {
-        throw std::runtime_error(std::string("Invalid ") + name + ": " + text);
-    }
-    if (used != text.size() || !std::isfinite(value) || value < 0 || value > maximum)
-        throw std::runtime_error(std::string("Invalid ") + name + ": " + text);
-    return value;
-}
-
-void usage() {
-    std::cout << "FrameSender " FRAME_SENDER_VERSION
-                 " - low-latency, center-crop-only Windows frame sender\n\n"
-              << "frame_sender --host RECEIVER_IPV4 [options]\n\n"
-              << "  --sync-resolution       follow Receiver's capture size (default)\n"
-              << "  --no-sync-resolution    use a fixed crop; supports older Receivers\n"
-              << "  --size PIXELS           manual square crop (default 320)\n"
-              << "  --width PIXELS          manual crop width, 1..1024\n"
-              << "  --height PIXELS         manual crop height, 1..1024\n"
-              << "  --output INDEX          desktop output from --list-outputs\n"
-              << "  --capture METHOD        dxgi (default), wgc, or gdi\n"
-              << "  --list-capture-methods  describe capture methods and exit\n"
-              << "  --pixel-format FORMAT  bgra (default) or rgb24\n"
-              << "  --fps FPS               send cap; 0 = new frames (GDI polls at 60)\n"
-              << "  --port PORT             Receiver frame port (default 5000)\n"
-              << "  --send-buffer-mib MIB   UDP queue, 1..16 (default 2)\n"
-              << "  --list-outputs          list displays and exit\n"
-              << "  --self-test             verify wire encoding and exit\n"
-              << "  --version               show the software version\n"
-              << "  --help                  show this text\n\n";
-    for (const auto& info : frame_sender::capture_methods)
-        std::cout << "  " << info.name << ": " << info.description << '\n';
-}
-
-Options parse_options(int argc, char** argv) {
-    Options options;
-    auto next = [&](int& index, const char* name) -> std::string {
-        if (++index >= argc)
-            throw std::runtime_error(std::string("Missing value after ") + name);
-        return argv[index];
-    };
-    for (int i = 1; i < argc; ++i) {
-        const std::string argument = argv[i];
-        if (argument == "--host")
-            options.host = next(i, "--host");
-        else if (argument == "--port")
-            options.port = uint16_t(integer(next(i, "--port"), "port", 65535));
-        else if (argument == "--size") {
-            auto size = uint16_t(integer(next(i, "--size"), "size", 1024));
-            options.width = options.height = size;
-        } else if (argument == "--width")
-            options.width = uint16_t(integer(next(i, "--width"), "width", 1024));
-        else if (argument == "--height")
-            options.height = uint16_t(integer(next(i, "--height"), "height", 1024));
-        else if (argument == "--output")
-            options.output = integer(next(i, "--output"), "output", 1024);
-        else if (argument == "--capture") {
-            const auto name = next(i, "--capture");
-            const auto method = frame_sender::parse_capture_method(name);
-            if (!method)
-                throw std::runtime_error("Unknown capture method: " + name + "; choose dxgi, wgc, or gdi");
-            options.capture_method = *method;
-        } else if (argument == "--pixel-format") {
-            const auto format = next(i, "--pixel-format");
-            if (format == "bgra")
-                options.pixel_format = frame_sender::PixelFormat::bgra;
-            else if (format == "rgb24")
-                options.pixel_format = frame_sender::PixelFormat::rgb24;
-            else
-                throw std::runtime_error("Unknown pixel format: " + format + "; choose bgra or rgb24");
-        } else if (argument == "--fps")
-            options.fps = real(next(i, "--fps"), "fps", 1000);
-        else if (argument == "--send-buffer-mib")
-            options.send_buffer_mib = int(integer(next(i, "--send-buffer-mib"), "send buffer", 16));
-        else if (argument == "--sync-resolution")
-            options.sync_resolution = true;
-        else if (argument == "--no-sync-resolution")
-            options.sync_resolution = false;
-        else if (argument == "--list-outputs")
-            options.list_outputs = true;
-        else if (argument == "--list-capture-methods")
-            options.list_capture_methods = true;
-        else if (argument == "--self-test")
-            options.self_test = true;
-        else if (argument == "--version") {
-            std::cout << "FrameSender " FRAME_SENDER_VERSION "\n";
-            std::exit(0);
-        } else if (argument == "--help" || argument == "-h") {
-            usage();
-            std::exit(0);
-        } else
-            throw std::runtime_error("Unknown option: " + argument);
-    }
-    if (options.host.empty() || !options.port || !options.width || !options.height ||
-        !options.send_buffer_mib)
-        throw std::runtime_error("Host, port, crop size, and send buffer must be nonzero");
-    return options;
-}
+using frame_sender::parse_arguments;
 
 struct OutputChoice {
     ComPtr<IDXGIAdapter1> adapter;
@@ -299,13 +171,6 @@ void list_outputs() {
     }
 }
 
-struct CapturedFrame {
-    uint16_t width = 0;
-    uint16_t height = 0;
-    int64_t capture_ns = 0;
-    frame_sender::PixelFormat format = frame_sender::PixelFormat::bgra;
-    std::vector<uint8_t> pixels;
-};
 
 class Capture {
   protected:
@@ -637,7 +502,7 @@ class GdiCapture : public Capture {
 
   public:
     GdiCapture(unsigned output_index, double fps) : Capture(output_index),
-        interval_ns_(int64_t(1e9 / (fps > 0 ? fps : 60))) {
+        interval_ns_(frame_sender::frame_interval_ns(fps == 0 ? 60 : fps)) {
         screen_.value = GetDC(nullptr);
         if (!screen_.value)
             throw std::runtime_error("Could not acquire the desktop DC for GDI capture");
@@ -769,58 +634,22 @@ bool send_control(SOCKET socket, const uint8_t* data, size_t size) {
     throw std::runtime_error("UDP control send failed");
 }
 
-struct SendResult {
-    bool complete = false;
-    uint32_t datagrams = 0;
-    uint64_t bytes = 0;
-};
-
-std::array<uint8_t, frame_header_size> encode_frame_header(const CapturedFrame& frame, uint64_t session,
-                                                           uint32_t sequence, uint16_t index, uint16_t count,
-                                                           uint32_t offset) {
-    std::array<uint8_t, frame_header_size> header{};
-    std::memcpy(header.data(), "UVF1", 4);
-    header[4] = 1;
-    header[5] = uint8_t(frame.format);
-    put16(header.data() + 6, uint16_t(frame_header_size));
-    put64(header.data() + 8, session);
-    put32(header.data() + 16, sequence);
-    put64(header.data() + 20, uint64_t(frame.capture_ns));
-    put16(header.data() + 28, frame.width);
-    put16(header.data() + 30, frame.height);
-    put32(header.data() + 32, uint32_t(frame.pixels.size()));
-    put16(header.data() + 36, index);
-    put16(header.data() + 38, count);
-    put32(header.data() + 40, offset);
-    put16(header.data() + 44, frame_stride);
-    return header;
-}
-
-SendResult send_frame(SOCKET socket, const CapturedFrame& frame, uint64_t session, uint32_t sequence) {
-    const uint32_t bytes = uint32_t(frame.pixels.size());
-    const uint16_t count = uint16_t((bytes + frame_stride - 1) / frame_stride);
-    SendResult result;
-    for (uint16_t index = 0; index < count; ++index) {
-        const uint32_t offset = uint32_t(index) * frame_stride;
-        const uint32_t payload = std::min<uint32_t>(frame_stride, bytes - offset);
-        auto header = encode_frame_header(frame, session, sequence, index, count, offset);
-        WSABUF buffers[2] = {
-            {ULONG(header.size()), reinterpret_cast<char*>(header.data())},
-            {ULONG(payload), reinterpret_cast<char*>(const_cast<uint8_t*>(frame.pixels.data() + offset))}};
-        DWORD sent = 0;
-        if (WSASend(socket, buffers, 2, &sent, 0, nullptr, nullptr) == SOCKET_ERROR) {
-            const int error = WSAGetLastError();
-            if (transient_socket_error(error))
-                return result; // Abandon this frame; never wait behind stale pixels.
-            throw std::runtime_error("UDP frame send failed with Winsock error " + std::to_string(error));
-        }
-        if (sent != frame_header_size + payload)
-            return result;
-        ++result.datagrams;
-        result.bytes += sent;
-    }
-    result.complete = true;
-    return result;
+frame_sender::SendResult send_frame(SOCKET socket, const CapturedFrame& frame, uint64_t session,
+                                    uint32_t sequence) {
+    return frame_sender::send_frame_fragments(frame, session, sequence,
+        [socket](std::span<const uint8_t> header, std::span<const uint8_t> payload) -> size_t {
+            WSABUF buffers[2] = {
+                {ULONG(header.size()), reinterpret_cast<char*>(const_cast<uint8_t*>(header.data()))},
+                {ULONG(payload.size()), reinterpret_cast<char*>(const_cast<uint8_t*>(payload.data()))}};
+            DWORD sent = 0;
+            if (WSASend(socket, buffers, 2, &sent, 0, nullptr, nullptr) == SOCKET_ERROR) {
+                const int error = WSAGetLastError();
+                if (transient_socket_error(error))
+                    return 0;
+                throw std::runtime_error("UDP frame send failed with Winsock error " + std::to_string(error));
+            }
+            return sent;
+        });
 }
 
 void self_test() {
@@ -828,8 +657,8 @@ void self_test() {
     char manual[] = "--no-sync-resolution";
     char automatic[] = "--sync-resolution";
     char* arguments[] = {executable, manual, automatic};
-    if (!parse_options(1, arguments).sync_resolution || parse_options(2, arguments).sync_resolution ||
-        !parse_options(3, arguments).sync_resolution)
+    if (!parse_arguments(1, arguments).sync_resolution || parse_arguments(2, arguments).sync_resolution ||
+        !parse_arguments(3, arguments).sync_resolution)
         throw std::runtime_error("Resolution sync option self-test failed");
     constexpr uint64_t session = 0x0102030405060708ull;
     CapturedFrame frame;
@@ -1035,10 +864,6 @@ class ConsoleHandlerGuard {
 };
 } // namespace
 
-frame_sender::Options frame_sender::parse_arguments(int argc, char** argv) {
-    return parse_options(argc, argv);
-}
-
 std::vector<frame_sender::DisplayInfo> frame_sender::display_choices() {
     const auto available = outputs();
     std::vector<DisplayInfo> result;
@@ -1055,7 +880,7 @@ std::vector<frame_sender::DisplayInfo> frame_sender::display_choices() {
 int frame_sender::run_cli(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     try {
-        const Options options = parse_options(argc, argv);
+        const Options options = parse_arguments(argc, argv);
         if (options.list_capture_methods) {
             for (const auto& info : frame_sender::capture_methods)
                 std::cout << info.name << ": " << info.description << '\n';
@@ -1081,6 +906,7 @@ int frame_sender::run_cli(int argc, char** argv) {
 
 int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, VideoSendProgress* progress) {
     try {
+        const int64_t period = frame_interval_ns(options.fps);
         Network network(options.host, options.port, options.send_buffer_mib);
         const uint64_t session = random_session();
         for (const auto& info : frame_sender::capture_methods)
@@ -1109,8 +935,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
         int64_t report_at = now_ns() + 1'000'000'000;
         int64_t next_send = 0, backpressure_until = 0;
-        const int64_t interval = options.fps > 0 && options.capture_method != CaptureMethod::gdi
-                                     ? int64_t(1e9 / options.fps) : 0;
+        const int64_t interval = options.capture_method != CaptureMethod::gdi ? period : 0;
         int64_t acquired_at = 0;
         const std::function<bool()> allow_readback = [&] {
             ++captured;
@@ -1169,7 +994,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
             frame.format = options.pixel_format;
             if (frame.format == PixelFormat::rgb24)
                 frame.pixels.resize(pack_rgb24(frame.pixels));
-            const SendResult result = send_frame(network.socket, frame, session, frame_sequence);
+            const auto result = send_frame(network.socket, frame, session, frame_sequence);
             datagrams += result.datagrams;
             wire_bytes += result.bytes;
             if (result.complete) {

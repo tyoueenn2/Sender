@@ -31,18 +31,25 @@ int main() {
         const auto automatic = parse({"--capture", "wgc", "--sync-resolution", "--fps", "120"});
         check(automatic.sync_resolution && automatic.capture_method == frame_sender::CaptureMethod::wgc &&
               automatic.fps == 120, "Automatic GUI settings changed");
-        for (const char* option : {"--port", "--width", "--height"}) {
-            for (const char* value : {"0", "65536", "invalid", ""}) {
+        for (const char* option : {"--port", "--width", "--height", "--size", "--send-buffer-mib"}) {
+            for (const char* value : {"0", "65536", "invalid", "", "-4294967295", "1tail"}) {
                 bool rejected = false;
                 try { parse({option, value}); } catch (const std::exception&) { rejected = true; }
-                check(rejected, "Invalid numeric setting was accepted");
+                if (!rejected)
+                    throw std::runtime_error(std::string(option) + " accepted invalid value " + value);
             }
         }
-        for (const char* value : {"nan", "inf", "-1", "1001", ""}) {
+        for (const char* value : {"nan", "inf", "-1", "1001", "", "1e-20", "1e-10"}) {
             bool rejected = false;
             try { parse({"--fps", value}); } catch (const std::exception&) { rejected = true; }
-            check(rejected, "Invalid FPS setting was accepted");
+            if (!rejected)
+                throw std::runtime_error(std::string("--fps accepted invalid value ") + value);
         }
+        const auto limits = parse({"--size", "1024", "--fps", "0.25", "--send-buffer-mib", "16",
+                                   "--pixel-format", "rgb24", "--output", "0"});
+        check(limits.width == 1024 && limits.height == 1024 && limits.fps == 0.25 &&
+              limits.send_buffer_mib == 16 && limits.pixel_format == frame_sender::PixelFormat::rgb24 &&
+              limits.output == 0, "Valid numeric and RGB24 boundaries changed");
         std::cout << "GUI/CLI defaults, manual and automatic settings, and invalid fields passed\n";
         return 0;
     } catch (const std::exception& error) {

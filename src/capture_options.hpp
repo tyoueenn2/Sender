@@ -1,13 +1,25 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 
 namespace frame_sender {
+// Keep the period representable in signed nanoseconds with room for the current
+// monotonic timestamp. Preserve fractional rates for time-lapse capture.
+inline int64_t frame_interval_ns(double fps) {
+    if (fps == 0)
+        return 0;
+    if (!std::isfinite(fps) || fps < 1e-9 || fps > 1000)
+        throw std::invalid_argument("FPS must be 0 or between 1e-9 and 1000");
+    return int64_t(1e9 / fps);
+}
+
 enum class CaptureMethod { dxgi, wgc, gdi };
 
 struct CaptureMethodInfo {
