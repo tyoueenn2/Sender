@@ -243,3 +243,33 @@ JUnit results and CTest logs on failure.
 Validate real DXGI, Windows Graphics Capture, and GDI sessions on Windows 10/11
 with an interactive desktop. Check display resize and removal, capture permissions,
 stop and restart, and a complete stream to Receiver during disconnects and packet loss.
+
+## Use Receiver shortcuts from the Sender PC
+
+Open **Keyboard shortcuts** in Receiver and choose **Pair a Sender for shortcuts**.
+Copy the pairing key privately. In the Windows FrameSender GUI, check the
+Receiver IPv4 address, paste the key, and turn on **Control Receiver from this
+PC**. Select **Test shortcuts** and wait for Receiver's acknowledgement. It
+works independently of **Start sending**. Both apps must support the feature;
+older builds can still stream video normally.
+
+| Shortcut on either PC | Action |
+| --- | --- |
+| Ctrl+Alt+A | Enable assistance, if Receiver is ready |
+| Ctrl+Alt+F10 | Disarm |
+| Ctrl+Alt+V / H | Show / hide Receiver's preview |
+| Ctrl+Alt+U | Show Receiver status |
+| Ctrl+Alt+Q / E | Previous / next Receiver settings page |
+| Ctrl+Alt+configured model key | Next model, if enabled in Receiver |
+
+Use **left Alt** rather than AltGr. Windows shortcuts work when the window is
+not in focus. Sender tells you if Windows could not register a key combination.
+On Linux, Receiver's local shortcuts require focus, but a paired Windows Sender
+can still send them. Receiver reports when a command was applied, blocked,
+or not confirmed. Confirmation describes Receiver's application state, not
+physical device delivery. Turning the feature off or losing the authenticated
+link disarms a session that Sender armed; reconnecting does not arm it again.
+
+Pairing keys are not saved to disk. Pair again after closing Receiver. Do not
+post or share the key with others. The Receiver PC may need to allow inbound
+UDP 39571 on its private network. Video ports and discovery stay unchanged.
