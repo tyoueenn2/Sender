@@ -6,9 +6,11 @@
 #include <ws2tcpip.h>
 #include "sender.hpp"
 #include "lan_discovery.hpp"
+#include "remote_shortcuts.hpp"
 
 #include <algorithm>
 #include <iostream>
+#include <memory>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -27,7 +29,8 @@ namespace {
 enum ControlId {
     title = 100, subtitle, host_label, host, discover, port_label, port, display_label, display,
     refresh, method_label, method, description, automatic, width_label, width,
-    height_label, height, fps_label, fps, start, stop, status, status_hint, log_label, activity
+    height_label, height, fps_label, fps, start, stop, status, status_hint, log_label, activity,
+    remote_toggle, remote_key_label, remote_key, remote_test, remote_message
 };
 
 std::wstring wide(const std::string_view value) {
@@ -90,6 +93,13 @@ class Window {
     std::optional<frame_sender::VideoSendStage> displayed_stage_;
     int result_ = 0;
     bool closing_ = false;
+    static constexpr int first_hotkey = 0x4500;
+    std::unique_ptr<remote_shortcuts::Client> remote_;
+    std::array<bool, size_t(remote_shortcuts::Action::goodbye) + 1> hotkeys_{};
+    std::array<uint8_t, size_t(remote_shortcuts::Action::goodbye) + 1> wait_release_{};
+    int current_model_key_ = -1;
+    bool hotkey_conflict_ = false;
+    std::wstring last_remote_status_;
     LogBuffer buffer_;
     std::streambuf* original_out_ = nullptr;
     std::streambuf* original_error_ = nullptr;
@@ -158,7 +168,7 @@ class Window {
         title_font_ = CreateFontW(-MulDiv(19, int(dpi_), 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH, L"Segoe UI");
-        for (int id = title; id <= activity; ++id)
+        for (int id = title; id <= remote_message; ++id)
             SendMessageW(control(id), WM_SETFONT, reinterpret_cast<WPARAM>(id == title ? title_font_ : font_), TRUE);
         if (old) DeleteObject(old);
         if (old_title) DeleteObject(old_title);
@@ -195,8 +205,13 @@ class Window {
         place(stop, 176, 466, 88, 36);
         place(status, 280, 473, w - 304, 28);
         place(status_hint, 24, 510, w - 48, 48);
-        place(log_label, 24, 570, w - 48, 22);
-        place(activity, 24, 596, w - 48, std::max(64, h - 620));
+        place(remote_toggle, 24, 558, 241, 30);
+        place(remote_key_label, 273, 562, 90, 22);
+        place(remote_key, 365, 558, w - 389, 28);
+        place(remote_message, 24, 595, w - 168, 40);
+        place(remote_test, w - 138, 591, 114, 30);
+        place(log_label, 24, 636, w - 48, 22);
+        place(activity, 24, 660, w - 48, std::max(45, h - 684));
     }
     void method_description() {
         const auto index = SendMessageW(control(method), CB_GETCURSEL, 0, 0);
@@ -214,6 +229,8 @@ class Window {
     void select_receiver(size_t index) {
         if (index >= receivers_.size()) return;
         const auto& endpoint = receivers_[index];
+        if (remote_ && value(host) != wide(endpoint.ip))
+            disable_shortcuts(L"Receiver address changed. Pair with the new Receiver to use shortcuts.");
         text(host, wide(endpoint.ip).c_str());
         text(port, std::to_wstring(endpoint.port).c_str());
         show_feedback(L"Receiver found",
@@ -327,7 +344,125 @@ class Window {
         if (original_out_) std::cout.rdbuf(std::exchange(original_out_, nullptr));
         if (original_error_) std::cerr.rdbuf(std::exchange(original_error_, nullptr));
     }
+    void remote_status(std::wstring status_text) {
+        if (status_text != last_remote_status_) {
+            last_remote_status_ = std::move(status_text);
+            text(remote_message, last_remote_status_.c_str());
+        }
+    }
+    void clear_hotkeys() {
+        for (size_t i = 0; i < hotkeys_.size(); ++i) {
+            if (!hotkeys_[i]) continue;
+            UnregisterHotKey(hwnd_, first_hotkey + int(i));
+            hotkeys_[i] = false;
+        }
+        current_model_key_ = -1;
+        wait_release_.fill(0);
+        hotkey_conflict_ = false;
+    }
+    void disable_shortcuts(const wchar_t* message = L"Receiver shortcuts are off.") {
+        clear_hotkeys();
+        remote_.reset();
+        SendMessageW(control(remote_toggle), BM_SETCHECK, BST_UNCHECKED, 0);
+        EnableWindow(control(remote_key), TRUE);
+        EnableWindow(control(remote_test), FALSE);
+        remote_status(message);
+    }
+    void toggle_shortcuts() {
+        if (SendMessageW(control(remote_toggle), BM_GETCHECK, 0, 0) != BST_CHECKED) {
+            disable_shortcuts();
+            return;
+        }
+        const auto key = remote_shortcuts::parse_key(narrow(value(remote_key)));
+        if (!key) {
+            disable_shortcuts(L"Paste the pairing key from Receiver's shortcut setup first.");
+            return;
+        }
+        const auto destination = narrow(value(host));
+        in_addr address{};
+        if (inet_pton(AF_INET, destination.c_str(), &address) != 1 ||
+            (ntohl(address.s_addr) >> 24) >= 224 || !ntohl(address.s_addr)) {
+            disable_shortcuts(L"Enter Receiver's unicast IPv4 address.");
+            return;
+        }
+        try {
+            remote_ = std::make_unique<remote_shortcuts::Client>(*key, destination);
+            EnableWindow(control(remote_key), FALSE);
+            remote_status(L"Waiting for Receiver to confirm pairing...");
+        } catch (const std::exception&) {
+            disable_shortcuts(L"Could not start Receiver shortcuts. Check the network and try again.");
+        }
+    }
+    void register_hotkeys(int model_key) {
+        if (current_model_key_ == model_key) return;
+        clear_hotkeys();
+        current_model_key_ = model_key;
+        auto reg = [&](remote_shortcuts::Binding binding) {
+            const auto action = size_t(binding.action);
+            hotkeys_[action] = RegisterHotKey(hwnd_, first_hotkey + int(action),
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, binding.key) != FALSE;
+            hotkey_conflict_ |= !hotkeys_[action];
+            if (GetAsyncKeyState(binding.key) & 0x8000)
+                wait_release_[action] = binding.key;
+        };
+        for (const auto binding : remote_shortcuts::fixed_bindings) reg(binding);
+        if (model_key) reg({remote_shortcuts::Action::next_model, uint8_t(model_key)});
+    }
+    void trigger_shortcut(remote_shortcuts::Action action) {
+        if (remote_ && remote_->trigger(action))
+            remote_status(L"Waiting for Receiver to confirm the shortcut...");
+        else if (remote_ && !remote_->command_pending())
+            remote_status(L"Shortcut not sent. Receiver is not connected.");
+    }
+    void poll_shortcuts() {
+        if (!remote_) return;
+        try {
+            remote_->poll();
+        } catch (const std::exception&) {
+            disable_shortcuts(L"Receiver shortcut link stopped. Check the network and pair again.");
+            return;
+        }
+        const bool connected = remote_->connected();
+        EnableWindow(control(remote_test), connected);
+        if (connected)
+            register_hotkeys(remote_->state().model_key);
+        else
+            clear_hotkeys();
+        for (auto& key : wait_release_)
+            if (key && !(GetAsyncKeyState(key) & 0x8000))
+                key = 0;
+        if (remote_->command_pending()) return;
+        std::wstring message;
+        if (remote_->command_timed_out()) {
+            message = L"Shortcut not confirmed by Receiver.";
+        } else if (!connected) {
+            message = L"Waiting for Receiver to confirm pairing...";
+        } else if (const auto& reply = remote_->result(); reply) {
+            using remote_shortcuts::Action;
+            if (reply->outcome != remote_shortcuts::Outcome::applied)
+                message = L"Shortcut blocked by Receiver. Check its setup status.";
+            else if (reply->action == Action::disarm || reply->action == Action::arm)
+                message = remote_->state().flags & remote_shortcuts::armed
+                    ? L"Receiver confirmed. Assistance is armed."
+                    : L"Receiver confirmed. Assistance is off.";
+            else if (reply->action == Action::show_status)
+                message = remote_->state().flags & remote_shortcuts::armed
+                    ? L"Receiver status: assistance is armed."
+                    : L"Receiver status: assistance is off.";
+            else if (reply->action == Action::test)
+                message = L"Receiver acknowledged the shortcut test.";
+            else if (reply->action == Action::next_model)
+                message = L"Receiver accepted the model switch. Check Receiver for load progress.";
+            else
+                message = L"Receiver applied the shortcut.";
+        } else {
+            message = L"Receiver connected. Ctrl+Alt+A arms; Ctrl+Alt+F10 disarms.";
+        }
+        if (connected && hotkey_conflict_) message += L" Some shortcuts are in use by another app.";
+        remote_status(std::move(message));
+    }
     void tick() {
+        poll_shortcuts();
         if (discovery_.valid() && discovery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try {
                 receivers_ = discovery_.get();
@@ -405,6 +540,13 @@ class Window {
         add(log_label, L"STATIC", L"Activity");
         add(activity, L"EDIT", L"", WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
             WS_EX_CLIENTEDGE);
+        add(remote_toggle, L"BUTTON", L"Control Receiver from this PC", WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(remote_key_label, L"STATIC", L"Pairing &key");
+        add(remote_key, L"EDIT", L"", WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE);
+        add(remote_test, L"BUTTON", L"Test shortcuts", WS_TABSTOP | BS_PUSHBUTTON);
+        add(remote_message, L"STATIC", L"Receiver shortcuts are off.");
+        EnableWindow(control(remote_test), FALSE);
+        SendMessageW(control(remote_key), EM_SETLIMITTEXT, 64, 0);
         SendMessageW(control(host), CB_LIMITTEXT, 21, 0);
         for (int id : {port, width, height, fps})
             SendMessageW(control(id), EM_SETLIMITTEXT, 16, 0);
@@ -419,13 +561,19 @@ class Window {
         refresh_displays();
         append_log("Click Find Receiver or enter its IPv4 address, then click Start sending.\n"
                    "Automatic crop waits for Receiver to load its model.\n");
-        if (!SetTimer(hwnd_, 1, 100, nullptr))
+        if (!SetTimer(hwnd_, 1, 30, nullptr))
             throw std::runtime_error("Could not create the UI update timer");
     }
 
   public:
     // Called by the native entry point's --self-test, without starting capture or UDP.
     bool self_test_feedback() {
+        if (SendMessageW(control(remote_toggle), BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
+            IsWindowEnabled(control(remote_test)) || remote_) return false;
+        SendMessageW(control(remote_toggle), BM_SETCHECK, BST_CHECKED, 0);
+        toggle_shortcuts();
+        if (SendMessageW(control(remote_toggle), BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
+            value(remote_message).find(L"pairing key") == std::wstring::npos || remote_) return false;
         no_receiver_found();
         if (value(status) != L"No Receiver found" ||
             value(status_hint).find(L"manually") == std::wstring::npos ||
@@ -477,10 +625,13 @@ class Window {
             }
             case WM_GETMINMAXINFO: {
                 auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
-                limits->ptMinTrackSize = {self->scale(656), self->scale(720)};
+                limits->ptMinTrackSize = {self->scale(656), self->scale(755)};
                 return 0;
             }
             case WM_COMMAND:
+                if (LOWORD(wp) == remote_toggle && HIWORD(wp) == BN_CLICKED) self->toggle_shortcuts();
+                if (LOWORD(wp) == remote_test && HIWORD(wp) == BN_CLICKED)
+                    self->trigger_shortcut(remote_shortcuts::Action::test);
                 if (LOWORD(wp) == start && HIWORD(wp) == BN_CLICKED) self->start_sender();
                 if (LOWORD(wp) == stop && HIWORD(wp) == BN_CLICKED) self->request_stop();
                 if (LOWORD(wp) == discover && HIWORD(wp) == BN_CLICKED) self->discover_receivers();
@@ -488,6 +639,8 @@ class Window {
                     const auto index = SendMessageW(self->control(host), CB_GETCURSEL, 0, 0);
                     if (index >= 0) self->select_receiver(size_t(index));
                 }
+                if (LOWORD(wp) == host && HIWORD(wp) == CBN_EDITCHANGE && self->remote_)
+                    self->disable_shortcuts(L"Receiver address changed. Pair with the new Receiver to use shortcuts.");
                 if ((LOWORD(wp) == host && HIWORD(wp) == CBN_EDITCHANGE) ||
                     (LOWORD(wp) == port && HIWORD(wp) == EN_CHANGE)) {
                     if (!self->worker_.joinable() && !self->discovery_.valid() && self->control(status))
@@ -498,6 +651,19 @@ class Window {
                 if (LOWORD(wp) == automatic && HIWORD(wp) == BN_CLICKED)
                     self->enable_settings(!self->worker_.joinable() && !self->discovery_.valid());
                 return 0;
+            case WM_HOTKEY:
+                if (wp >= first_hotkey && wp - first_hotkey < self->hotkeys_.size()) {
+                    const auto index = wp - first_hotkey;
+                    const auto action = remote_shortcuts::Action(index);
+                    const bool right_alt = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+                    // AltGr can look like Ctrl+Alt on Windows. Do not treat it as an arm gesture.
+                    if (self->hotkeys_[index] && !self->wait_release_[index] && !right_alt &&
+                        (action != remote_shortcuts::Action::arm ||
+                         ((GetAsyncKeyState(VK_LMENU) & 0x8000) &&
+                          GetTickCount() - DWORD(GetMessageTime()) < 200)))
+                        self->trigger_shortcut(action);
+                }
+                return 0;
             case WM_TIMER: self->tick(); return 0;
             case WM_CLOSE:
                 if (self->worker_.joinable()) {
@@ -506,7 +672,12 @@ class Window {
                     self->enable_settings(false);
                 } else DestroyWindow(hwnd);
                 return 0;
-            case WM_DESTROY: KillTimer(hwnd, 1); PostQuitMessage(0); return 0;
+            case WM_DESTROY:
+                self->clear_hotkeys();
+                self->remote_.reset();
+                KillTimer(hwnd, 1);
+                PostQuitMessage(0);
+                return 0;
             }
         } catch (const std::exception& error) {
             MessageBoxW(hwnd, wide(error.what()).c_str(), L"FrameSender", MB_OK | MB_ICONERROR);
@@ -533,7 +704,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
     const UINT dpi = GetDpiForSystem();
     const HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"FrameSender",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(656, int(dpi), 96),
-        MulDiv(760, int(dpi), 96), nullptr, nullptr, instance, &state);
+        MulDiv(802, int(dpi), 96), nullptr, nullptr, instance, &state);
     if (!hwnd) return 1;
     // CI verifies native controls and defaults without starting capture/networking.
     if (std::wstring_view(command_line) == L"--self-test") {

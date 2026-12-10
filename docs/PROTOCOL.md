@@ -140,3 +140,30 @@ A geometry change advances the generation. Receiver checks the owned source,
 Sender session, echoed recently issued token, sequence and freshness before using
 feedback. Older Senders ignore UVP1; view calibration and manual view verification remain available.
 Cursor feedback is used for geometric measurement, not physical-input telemetry.
+
+## Optional Receiver shortcuts (UVK1)
+
+The paired desktop GUIs use a separate IPv4 UDP control socket, default port
+39571 on Receiver. This does not replace or alter frame video, discovery,
+clock synchronization, or crop negotiation. Both apps must opt in; discovery
+does not authenticate a peer. A 256-bit pairing key is generated from the
+operating system's random source and copied privately by the user, not sent on
+the network. The session key is not saved to disk.
+
+Each datagram is 72 bytes: `UVK1`, one byte each for type, named action and
+outcome, one zero byte, three big-endian 64-bit integers (client ID, Receiver
+challenge, sequence), one byte of state flags, one byte for the configured
+next-model binding (zero if unavailable), six zero bytes, then a 32-byte
+HMAC-SHA256 tag over the preceding 40 bytes. Binding metadata is not a
+stream of keyboard input. There are no arbitrary commands or pointer data.
+
+A keyed Hello receives a fresh Receiver challenge. Only a correctly signed
+Ping from the same endpoint can confirm it. Receiver accepts increasing
+request sequences and caches only its latest result for identical retries;
+duplicate or older requests never repeat an action or extend the lease. Other
+commands must be within 220 ms of a fresh accepted request, except Disarm
+and Goodbye, which remain available for the current lease. An authenticated
+650 ms lease expires when traffic stops, and a fresh challenge is required.
+A client times out commands at 220 ms and stops renewing an unconfirmed
+command's lease; a late ACK cannot change the result. Replies identify the
+specific request and report whether Receiver applied or blocked it.

@@ -177,7 +177,7 @@ class Socket {
         int length = sizeof(peer);
         const int count = recvfrom(socket_, reinterpret_cast<char*>(packet.data()), int(packet.size()), 0,
                                    reinterpret_cast<sockaddr*>(&peer), &length);
-        if (count < 0 && WSAGetLastError() == WSAEMSGSIZE)
+        if (count < 0 && (WSAGetLastError() == WSAEMSGSIZE || WSAGetLastError() == WSAECONNRESET))
             return 0;
 #else
         socklen_t length = sizeof(peer);
