@@ -111,6 +111,7 @@ class Window {
     std::atomic<bool> stop_{false}, finished_{false};
     frame_sender::VideoSendProgress send_progress_;
     std::optional<frame_sender::VideoSendStage> displayed_stage_;
+    bool displaying_receiver_stats_ = false;
     int result_ = 0;
     bool closing_ = false;
     bool self_test_ = false;
@@ -118,8 +119,8 @@ class Window {
     std::optional<frame_sender::Options> pending_settings_;
     static constexpr int first_hotkey = 0x4500;
     std::unique_ptr<remote_shortcuts::Client> remote_;
-    std::array<bool, size_t(remote_shortcuts::Action::goodbye) + 1> hotkeys_{};
-    std::array<uint8_t, size_t(remote_shortcuts::Action::goodbye) + 1> wait_release_{};
+    std::array<bool, size_t(remote_shortcuts::Action::capture) + 1> hotkeys_{};
+    std::array<uint8_t, size_t(remote_shortcuts::Action::capture) + 1> wait_release_{};
     int current_model_key_ = -1;
     bool hotkey_conflict_ = false;
     std::wstring last_remote_status_;
@@ -133,6 +134,40 @@ class Window {
     void show_feedback(const wchar_t* summary, const wchar_t* hint = L"") {
         text(status, summary);
         text(status_hint, hint);
+    }
+    void show_receiver_stats() {
+        const auto sample = send_progress_.receiver();
+        if (!sample) {
+            if (std::exchange(displaying_receiver_stats_, false)) {
+                displayed_stage_.reset();
+                show_sender_progress();
+            }
+            return;
+        }
+        using namespace receiver_stats_wire;
+        const auto& s = *sample;
+        const wchar_t* state = s.flags & error ? L"Receiver error"
+                             : s.flags & model_loading ? L"Loading model"
+                             : !(s.flags & video_live) ? L"Waiting for video"
+                             : !(s.flags & model_ready) ? L"Waiting for model"
+                             : !(s.flags & mouse_ready) ? L"Waiting for mouse"
+                             : s.flags & active ? L"Assisting"
+                             : s.flags & armed ? L"Armed" : L"Mouse control off";
+        std::wostringstream out;
+        out << std::fixed << std::setprecision(1) << L"Receiver   " << s.width << L"x" << s.height
+            << L"   Video " << s.video_mfps / 1000. << L" FPS   Detection " << s.detection_mfps / 1000.
+            << L" FPS   " << state << L"\r\n";
+        if (s.capture_p95_us != unavailable)
+            out << L"Capture p95 " << s.capture_p95_us / 1000. << L" ms   ";
+        if (s.inference_p95_us != unavailable)
+            out << L"Inference p95 " << s.inference_p95_us / 1000. << L" ms   ";
+        if (!(s.flags & video_live) && s.last_frame_us != unavailable)
+            out << L"Last frame " << s.last_frame_us / 1000 << L" ms ago   ";
+        out << s.completed << L" received   " << s.incomplete << L" incomplete   " << s.stale << L" stale";
+        const auto summary = out.str();
+        if (value(status_hint) != summary)
+            text(status_hint, summary.c_str());
+        displaying_receiver_stats_ = true;
     }
     void show_sender_progress() {
         const auto stage = send_progress_.stage();
@@ -590,10 +625,13 @@ class Window {
         if (!messages.empty())
             append_log(messages);
         save_working_settings();
-        if (worker_.joinable() && !stop_.load(std::memory_order_relaxed))
+        if (worker_.joinable() && !stop_.load(std::memory_order_relaxed)) {
             show_sender_progress();
+            show_receiver_stats();
+        }
         if (worker_.joinable() && finished_.load(std::memory_order_acquire)) {
             worker_.join();
+            displaying_receiver_stats_ = false;
             save_working_settings();
             pending_settings_.reset();
             restore_streams();
@@ -704,8 +742,21 @@ class Window {
         if (value(status) != L"Waiting to send the first frame") return false;
         send_progress_.first_frame_sent();
         show_sender_progress();
-        return value(status) == L"Frames sent locally" &&
-               value(status_hint).find(L"does not confirm delivery") != std::wstring::npos;
+        if (value(status) != L"Frames sent locally" ||
+            value(status_hint).find(L"does not confirm delivery") == std::wstring::npos)
+            return false;
+        using namespace receiver_stats_wire;
+        send_progress_.publish_receiver(
+            Sample{{7, 2}, model_ready | video_live | mouse_ready, 320, 320, 64000, 62000, 5600, 1500,
+                   7600, 105, 2, 1});
+        show_receiver_stats();
+        if (value(status_hint).find(L"Video 64.0 FPS") == std::wstring::npos ||
+            value(status_hint).find(L"Detection 62.0 FPS") == std::wstring::npos ||
+            value(status_hint).find(L"2 incomplete") == std::wstring::npos)
+            return false;
+        send_progress_.reset();
+        show_receiver_stats();
+        return value(status) == L"Starting sender...";
     }
     ~Window() {
         stop_.store(true);
