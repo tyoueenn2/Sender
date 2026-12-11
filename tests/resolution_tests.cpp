@@ -1,5 +1,6 @@
 #include "../src/resolution.hpp"
 #include "../src/cursor.hpp"
+#include "../src/stream_rate.hpp"
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -80,6 +81,21 @@ int main() {
         response[111] = 1;
         check(!cursor_protocol::parse(response.data(), response.size(), parsed),
               "Cursor reserved byte accepted");
+        constexpr std::array<uint8_t, 32> rate_wire{
+            'U', 'V', 'T', '1', 1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8,
+            0, 0, 0, 0, 0, 0, 0, 42, 0, 120, 0, 0, 0, 0, 0, 0};
+        const stream_rate::Request rate{session, 42, 120};
+        check(stream_rate::decode(rate_wire, session) == rate, "Rate request wire mismatch");
+        check(stream_rate::encode(rate) == rate_wire, "Rate encoding mismatch");
+        const auto ack = stream_rate::encode(rate, true);
+        check(ack[2] == 'A' && !stream_rate::decode(ack, session) &&
+                  stream_rate::decode(ack, session, true) == rate,
+              "Rate acknowledgment mismatch");
+        check(!stream_rate::decode(rate_wire, session + 1), "Stale sender session accepted");
+        check(!stream_rate::decode(stream_rate::encode({session, 0, 0}), session), "Zero rate revision accepted");
+        check(!stream_rate::decode(stream_rate::encode({session, 42, 1001}), session), "Invalid rate accepted");
+        check(stream_rate::decode(stream_rate::encode({session, 42, 0}), session)->fps == 0,
+              "Release cap request refused");
         std::cout << "UVN1 vectors, session checks, format, bounds and malformed packets passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -103,6 +103,21 @@ separate acknowledgement is needed. Periodic requests recover from UDP loss.
 may also ignore UVN1; Receiver continues to accept their valid RGB24/BGRA32 frames
 at the sender's chosen dimensions.
 
+## Live video FPS requests
+
+Receiver sends `UVT1` and FrameSender echoes the accepted request as `UVA1`.
+Both packets are 32 bytes in network byte order with version 1 at offset 4,
+three reserved zero bytes, the Sender session at offset 8 (eight bytes), a
+nonzero request revision at offset 16 (eight bytes), the FPS cap at offset 24
+(two bytes), and six reserved zero bytes. Caps from 1 through 1000 override
+the local pacing for the current session. Zero selects the configured rate.
+
+Receiver renews the request every 250 ms. FrameSender restores its configured
+rate after 1.5 seconds without a valid renewal and ignores older revisions
+while a request is active. The connected video endpoint and Sender session
+remain the same during tuning. Pixel format and crop selection continue to
+use their own settings. Older Sender builds ignore these messages.
+
 ## Cursor feedback: UVP1 and UVG1
 
 Receiver may request cursor feedback using `UVP1 | version:u8=1 | reserved:3=0 |

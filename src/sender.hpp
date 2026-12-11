@@ -25,6 +25,7 @@ struct Options {
 
 struct DisplayInfo {
     unsigned index;
+    std::wstring device_name;
     std::wstring label;
 };
 
