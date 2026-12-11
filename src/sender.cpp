@@ -708,6 +708,7 @@ class ControlPlane {
     std::mutex cursor_mutex_;
     cursor_protocol::Sample cursor_;
     uint32_t cursor_sequence_ = 0;
+    frame_sender::VideoSendProgress* progress_;
     std::thread thread_;
 
     static uint32_t pack(uint16_t width, uint16_t height) {
@@ -716,6 +717,8 @@ class ControlPlane {
 
     void run() {
         int64_t next_hello = 0;
+        int64_t next_stats_query = 0;
+        uint64_t stats_token = 0, awaiting_stats = 0;
         std::optional<stream_rate::Request> rate;
         int64_t rate_expires = 0;
         try {
@@ -731,6 +734,12 @@ class ControlPlane {
                     put64(hello.data() + 8, session_);
                     send_control(socket_, hello.data(), hello.size());
                     next_hello = now + 50'000'000;
+                }
+                if (progress_ && now >= next_stats_query) {
+                    awaiting_stats = ++stats_token;
+                    const auto query = receiver_stats_wire::encode(receiver_stats_wire::Query{session_, awaiting_stats});
+                    send_control(socket_, query.data(), query.size());
+                    next_stats_query = now + receiver_stats_wire::period_ns;
                 }
                 fd_set readable;
                 FD_ZERO(&readable);
@@ -785,6 +794,13 @@ class ControlPlane {
                         auto response = cursor_protocol::packet(sample);
                         send_control(socket_, response.data(), response.size());
                     }
+                } else if (progress_ && length == int(receiver_stats_wire::reply_size) &&
+                           !std::memcmp(packet.data(), "UVIR", 4)) {
+                    if (const auto sample = receiver_stats_wire::parse_sample(
+                            std::span<const uint8_t>(packet.data(), size_t(length)), {session_, awaiting_stats})) {
+                        progress_->publish_receiver(*sample);
+                        awaiting_stats = 0;
+                    }
                 } else if (length == int(stream_rate::packet_size)) {
                     const auto request = stream_rate::decode(
                         std::span<const uint8_t>(packet.data(), size_t(length)), session_);
@@ -812,9 +828,9 @@ class ControlPlane {
 
   public:
     ControlPlane(SOCKET socket, uint64_t session, uint16_t width, uint16_t height, bool accept_resolution,
-                 cursor_protocol::Sample geometry)
+                 cursor_protocol::Sample geometry, frame_sender::VideoSendProgress* progress)
         : socket_(socket), session_(session), accept_resolution_(accept_resolution),
-          desired_(accept_resolution ? 0 : pack(width, height)), cursor_(geometry),
+          desired_(accept_resolution ? 0 : pack(width, height)), cursor_(geometry), progress_(progress),
           thread_([this] { run(); }) {}
 
     ~ControlPlane() {
@@ -943,7 +959,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         if (!options.sync_resolution && !capture->fits(width, height))
             throw std::runtime_error("Initial crop is larger than the selected output");
         ControlPlane control(network.socket, session, options.width, options.height, options.sync_resolution,
-                             capture->geometry());
+                             capture->geometry(), progress);
         if (progress)
             progress->capture_ready(options.sync_resolution);
         if (options.sync_resolution)

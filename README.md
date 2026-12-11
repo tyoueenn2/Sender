@@ -22,9 +22,11 @@ it requires no browser, web server, or additional GUI framework.
    available DXGI/WGC frames, or 60 FPS polling for GDI.
 5. Click **Start sending**. Automatic crop waits for Receiver's crop size.
    Both crop modes wait for the first frame to be sent. **Frames sent locally**
-   means the local UDP socket accepted all fragments of at least one frame;
-   verify that video actually arrives in Receiver's preview. Activity shows
-   capture statistics and errors. Click **Stop** to end the session.
+   means the local UDP socket accepted all fragments of at least one frame.
+   With an updated Receiver, the live status also shows its video and detection
+   FPS, input size, timing, mouse readiness, and incomplete or stale frames.
+   Activity shows Sender capture statistics and errors. Click **Stop** to end
+   the session.
 
 The window stays responsive while sending. Closing it stops the active session
 and releases capture and networking resources. **Refresh** reloads the display

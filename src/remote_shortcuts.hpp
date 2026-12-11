@@ -29,14 +29,14 @@ enum class Type : uint8_t { hello = 1, challenge, request, result };
 // Control packets carry actions, never pressed keys or raw mouse commands.
 enum class Action : uint8_t {
     ping, arm, disarm, show_preview, hide_preview, show_status, next_model,
-    previous_page, next_page, test, goodbye,
+    previous_page, next_page, test, goodbye, capture,
 };
 enum class Outcome : uint8_t { none, applied, blocked };
 struct Binding { Action action; uint8_t key; };
 inline constexpr Binding fixed_bindings[] = {
     {Action::arm, 'A'}, {Action::disarm, 0x79}, // F10; Ctrl+Alt+Delete is reserved on Windows.
     {Action::show_preview, 'V'}, {Action::hide_preview, 'H'}, {Action::show_status, 'U'},
-    {Action::previous_page, 'Q'}, {Action::next_page, 'E'},
+    {Action::previous_page, 'Q'}, {Action::next_page, 'E'}, {Action::capture, 'C'},
 };
 inline bool usable_model_key(uint8_t key) {
     if (key < 8 || key > 254 || key == 0x2E || key == 0x10 || key == 0x11 || key == 0x12 ||
@@ -132,7 +132,7 @@ inline bool tags_equal(std::span<const uint8_t, 32> a, std::span<const uint8_t, 
 using Packet = std::array<uint8_t, 72>;
 inline bool valid(const Message& m) {
     if (!m.client || (m.state & ~uint8_t(7)) || (m.model_key && m.model_key < 8) ||
-        uint8_t(m.action) > uint8_t(Action::goodbye))
+        uint8_t(m.action) > uint8_t(Action::capture))
         return false;
     switch (m.type) {
     case Type::hello:
