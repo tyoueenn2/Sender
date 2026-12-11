@@ -22,6 +22,7 @@
 #include "sender.hpp"
 #include "resolution.hpp"
 #include "cursor.hpp"
+#include "stream_rate.hpp"
 #include <mutex>
 
 #include <algorithm>
@@ -205,6 +206,7 @@ class Capture {
 
   public:
     virtual ~Capture() = default;
+    virtual void set_poll_rate(double) {}
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
 
@@ -501,14 +503,19 @@ class GdiCapture : public Capture {
     }
 
   public:
-    GdiCapture(unsigned output_index, double fps) : Capture(output_index),
-        interval_ns_(frame_sender::frame_interval_ns(fps == 0 ? 60 : fps)) {
+    GdiCapture(unsigned output_index, double fps) : Capture(output_index) {
+        set_poll_rate(fps);
         screen_.value = GetDC(nullptr);
         if (!screen_.value)
             throw std::runtime_error("Could not acquire the desktop DC for GDI capture");
         memory_.value = CreateCompatibleDC(screen_.value);
         if (!memory_.value)
             throw std::runtime_error("CreateCompatibleDC failed for GDI capture");
+    }
+
+    void set_poll_rate(double fps) override {
+        interval_ns_ = frame_sender::frame_interval_ns(fps == 0 ? 60 : fps);
+        next_capture_ns_ = 0;
     }
 
     bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
@@ -695,6 +702,7 @@ class ControlPlane {
     uint64_t session_;
     bool accept_resolution_;
     std::atomic<uint32_t> desired_;
+    std::atomic<uint16_t> requested_fps_{0};
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};
     std::mutex cursor_mutex_;
@@ -708,9 +716,15 @@ class ControlPlane {
 
     void run() {
         int64_t next_hello = 0;
+        std::optional<stream_rate::Request> rate;
+        int64_t rate_expires = 0;
         try {
             while (!stop_.load(std::memory_order_relaxed)) {
                 const int64_t now = now_ns();
+                if (rate && now >= rate_expires) {
+                    requested_fps_.store(0, std::memory_order_relaxed);
+                    rate.reset();
+                }
                 if (now >= next_hello) {
                     std::array<uint8_t, 16> hello{};
                     std::memcpy(hello.data(), "UVH1", 4);
@@ -771,6 +785,16 @@ class ControlPlane {
                         auto response = cursor_protocol::packet(sample);
                         send_control(socket_, response.data(), response.size());
                     }
+                } else if (length == int(stream_rate::packet_size)) {
+                    const auto request = stream_rate::decode(
+                        std::span<const uint8_t>(packet.data(), size_t(length)), session_);
+                    if (request && (!rate || request->revision > rate->revision || request == rate)) {
+                        rate = request;
+                        rate_expires = received + stream_rate::lease_ns;
+                        requested_fps_.store(rate->fps, std::memory_order_relaxed);
+                        const auto reply = stream_rate::encode(*rate, true);
+                        send_control(socket_, reply.data(), reply.size());
+                    }
                 } else if (accept_resolution_ && length > 0) {
                     auto resolution = frame_sender::parse_resolution_request(
                         std::span<const uint8_t>(packet.data(), size_t(length)), session_);
@@ -796,6 +820,8 @@ class ControlPlane {
     ~ControlPlane() {
         stop();
     }
+
+    uint16_t requested_fps() const { return requested_fps_.load(std::memory_order_relaxed); }
 
     void stop() {
         stop_.store(true, std::memory_order_relaxed);
@@ -870,7 +896,7 @@ std::vector<frame_sender::DisplayInfo> frame_sender::display_choices() {
     for (unsigned i = 0; i < available.size(); ++i) {
         const auto& d = available[i].description;
         if (d.AttachedToDesktop)
-            result.push_back({i, std::to_wstring(i) + L": " + d.DeviceName + L"  " +
+            result.push_back({i, d.DeviceName, std::to_wstring(i) + L": " + d.DeviceName + L"  " +
                 std::to_wstring(d.DesktopCoordinates.right - d.DesktopCoordinates.left) + L" x " +
                 std::to_wstring(d.DesktopCoordinates.bottom - d.DesktopCoordinates.top)});
     }
@@ -906,7 +932,6 @@ int frame_sender::run_cli(int argc, char** argv) {
 
 int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, VideoSendProgress* progress) {
     try {
-        const int64_t period = frame_interval_ns(options.fps);
         Network network(options.host, options.port, options.send_buffer_mib);
         const uint64_t session = random_session();
         for (const auto& info : frame_sender::capture_methods)
@@ -935,7 +960,8 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
         int64_t report_at = now_ns() + 1'000'000'000;
         int64_t next_send = 0, backpressure_until = 0;
-        const int64_t interval = options.capture_method != CaptureMethod::gdi ? period : 0;
+        int applied_fps = -1;
+        int64_t interval = 0;
         int64_t acquired_at = 0;
         const std::function<bool()> allow_readback = [&] {
             ++captured;
@@ -956,6 +982,17 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 // not send guessed dimensions before Receiver publishes its size.
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
+            }
+            if (const int requested_fps = control.requested_fps(); requested_fps != applied_fps) {
+                const double fps = requested_fps ? double(requested_fps) : options.fps;
+                interval = options.capture_method == CaptureMethod::gdi ? 0 : frame_interval_ns(fps);
+                capture->set_poll_rate(fps);
+                next_send = 0;
+                if (requested_fps)
+                    std::cout << "Receiver requested a " << requested_fps << " FPS cap.\n";
+                else if (applied_fps > 0)
+                    std::cout << "Restored FrameSender's configured FPS.\n";
+                applied_fps = requested_fps;
             }
             if (requested_width != width || requested_height != height) {
                 if (!capture->fits(requested_width, requested_height))
@@ -979,6 +1016,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 capture.reset();
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 capture = make_capture(options);
+                applied_fps = -1;
                 if (width && height && !capture->fits(width, height))
                     throw std::runtime_error("Crop is larger than the reconfigured output");
                 control.publish(capture->geometry(), 0, 0, 0, 0);

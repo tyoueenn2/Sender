@@ -9,7 +9,11 @@
 #include "remote_shortcuts.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <future>
 #include <mutex>
@@ -29,7 +33,7 @@ namespace {
 enum ControlId {
     title = 100, subtitle, host_label, host, discover, port_label, port, display_label, display,
     refresh, method_label, method, description, automatic, width_label, width,
-    height_label, height, fps_label, fps, start, stop, status, status_hint, log_label, activity,
+    height_label, height, format_label, pixel_format, fps_label, fps, start, stop, status, status_hint, log_label, activity,
     remote_toggle, remote_key_label, remote_key, remote_test, remote_message
 };
 
@@ -46,6 +50,22 @@ std::string narrow(const std::wstring& value) {
     std::string result(size_t(size), '\0');
     WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), result.data(), size, nullptr, nullptr);
     return result;
+}
+
+std::wstring fps_text(double fps) {
+    std::wostringstream out;
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << fps;
+    return out.str();
+}
+
+std::filesystem::path settings_path() {
+    const auto size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (!size) return {};
+    std::wstring directory(size, L'\0');
+    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", directory.data(), size);
+    if (!length || length >= size) return {};
+    directory.resize(length);
+    return std::filesystem::path(directory) / "FrameSender" / "settings.txt";
 }
 
 // Both capture and control threads write here. The UI drains it on its timer;
@@ -93,6 +113,9 @@ class Window {
     std::optional<frame_sender::VideoSendStage> displayed_stage_;
     int result_ = 0;
     bool closing_ = false;
+    bool self_test_ = false;
+    std::filesystem::path settings_file_;
+    std::optional<frame_sender::Options> pending_settings_;
     static constexpr int first_hotkey = 0x4500;
     std::unique_ptr<remote_shortcuts::Client> remote_;
     std::array<bool, size_t(remote_shortcuts::Action::goodbye) + 1> hotkeys_{};
@@ -199,6 +222,8 @@ class Window {
         place(width, 24, 418, 110, 28);
         place(height_label, 150, 394, 110, 22);
         place(height, 150, 418, 110, 28);
+        place(format_label, 276, 394, w - 478, 22);
+        place(pixel_format, 276, 418, w - 478, 110);
         place(fps_label, w - 184, 394, 160, 22);
         place(fps, w - 184, 418, 160, 28);
         place(start, 24, 466, 140, 36);
@@ -219,7 +244,7 @@ class Window {
             text(description, wide(frame_sender::capture_methods[size_t(index)].description).c_str());
     }
     void enable_settings(bool enable) {
-        for (int id : {host, discover, port, display, refresh, method, automatic, fps})
+        for (int id : {host, discover, port, display, refresh, method, automatic, pixel_format, fps})
             EnableWindow(control(id), enable);
         EnableWindow(control(width), enable && !checked());
         EnableWindow(control(height), enable && !checked());
@@ -252,17 +277,17 @@ class Window {
     }
     void refresh_displays() {
         const bool had_display = !displays_.empty();
-        unsigned previous = 0;
+        std::wstring previous;
         const auto selected = SendMessageW(control(display), CB_GETCURSEL, 0, 0);
         if (selected >= 0 && size_t(selected) < displays_.size())
-            previous = displays_[size_t(selected)].index;
+            previous = displays_[size_t(selected)].device_name;
         try {
             displays_ = frame_sender::display_choices();
             SendMessageW(control(display), CB_RESETCONTENT, 0, 0);
             int select = 0;
             for (size_t i = 0; i < displays_.size(); ++i) {
                 SendMessageW(control(display), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(displays_[i].label.c_str()));
-                if (displays_[i].index == previous) select = int(i);
+                if (displays_[i].device_name == previous) select = int(i);
             }
             SendMessageW(control(display), CB_SETCURSEL, WPARAM(select), 0);
             if (displays_.empty())
@@ -276,6 +301,76 @@ class Window {
             append_log(std::string(error.what()) + "\n");
         }
         enable_settings(true);
+    }
+    void restore_settings() {
+        if (settings_file_.empty()) return;
+        std::ifstream file(settings_file_);
+        if (!file) return;
+        int version = 0, saved_port = 0, saved_method = 0, synced = 0;
+        int saved_width = 0, saved_height = 0, format = 0;
+        double saved_fps = 0;
+        std::string ip, device;
+        IN_ADDR address{};
+        if (!(file >> version >> std::quoted(ip) >> saved_port >> std::quoted(device) >> saved_method >>
+              synced >> saved_width >> saved_height >> saved_fps >> format) ||
+            version != 1 || InetPtonA(AF_INET, ip.c_str(), &address) != 1 ||
+            saved_port < 1 || saved_port > 65535 || saved_method < 0 ||
+            size_t(saved_method) >= frame_sender::capture_methods.size() ||
+            (synced != 0 && synced != 1) || saved_width < 1 || saved_width > 1024 ||
+            saved_height < 1 || saved_height > 1024 || (saved_fps != 0 &&
+            (!std::isfinite(saved_fps) || saved_fps < 1e-9 || saved_fps > 1000)) ||
+            (format != 1 && format != 2)) {
+            append_log("Saved settings could not be read. Using defaults.\n");
+            return;
+        }
+        text(host, wide(ip).c_str());
+        text(port, std::to_wstring(saved_port).c_str());
+        text(width, std::to_wstring(saved_width).c_str());
+        text(height, std::to_wstring(saved_height).c_str());
+        text(fps, fps_text(saved_fps).c_str());
+        SendMessageW(control(method), CB_SETCURSEL, WPARAM(saved_method), 0);
+        SendMessageW(control(pixel_format), CB_SETCURSEL, format == 1 ? 1 : 0, 0);
+        SendMessageW(control(automatic), BM_SETCHECK, synced ? BST_CHECKED : BST_UNCHECKED, 0);
+        const auto monitor = wide(device);
+        const auto found = std::find_if(displays_.begin(), displays_.end(),
+            [&](const auto& candidate) { return candidate.device_name == monitor; });
+        if (found != displays_.end()) {
+            SendMessageW(control(display), CB_SETCURSEL, WPARAM(found - displays_.begin()), 0);
+            show_feedback(L"Last settings restored", L"Click Start sending to reconnect.");
+        } else if (!displays_.empty()) {
+            SendMessageW(control(display), CB_SETCURSEL, WPARAM(-1), 0);
+            show_feedback(L"Choose a display", L"The display used last time is unavailable.");
+        }
+        method_description();
+        enable_settings(true);
+    }
+    void save_working_settings() {
+        if (!pending_settings_ || send_progress_.stage() != frame_sender::VideoSendStage::frames_sent_locally)
+            return;
+        const auto saved = std::exchange(pending_settings_, std::nullopt);
+        if (settings_file_.empty()) return;
+        const auto selected = SendMessageW(control(display), CB_GETCURSEL, 0, 0);
+        if (selected < 0 || size_t(selected) >= displays_.size()) return;
+        auto temporary = settings_file_;
+        temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+        try {
+            std::filesystem::create_directories(settings_file_.parent_path());
+            std::ofstream file(temporary, std::ios::trunc);
+            file << 1 << ' ' << std::quoted(saved->host) << ' ' << saved->port << ' '
+                 << std::quoted(narrow(displays_[size_t(selected)].device_name)) << ' '
+                 << int(saved->capture_method) << ' ' << saved->sync_resolution << ' '
+                 << saved->width << ' ' << saved->height << ' '
+                 << std::setprecision(std::numeric_limits<double>::max_digits10) << saved->fps << ' '
+                 << int(saved->pixel_format) << '\n';
+            file.close();
+            if (!file || !MoveFileExW(temporary.c_str(), settings_file_.c_str(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                throw std::runtime_error("Could not save last settings");
+        } catch (const std::exception& error) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            append_log(std::string(error.what()) + "\n");
+        }
     }
     frame_sender::Options options() const {
         auto address = narrow(value(host));
@@ -298,10 +393,10 @@ class Window {
         std::vector<std::string> args{"frame_sender", "--host", address,
             "--port", narrow(value(port)), "--output", std::to_string(displays_[size_t(selected_display)].index),
             "--capture", std::string(frame_sender::capture_methods[size_t(selected_method)].name),
-            "--fps", narrow(value(fps)), checked() ? "--sync-resolution" : "--no-sync-resolution"};
-        if (!checked()) {
+            "--fps", narrow(value(fps)), checked() ? "--sync-resolution" : "--no-sync-resolution",
+            "--pixel-format", SendMessageW(control(pixel_format), CB_GETCURSEL, 0, 0) == 1 ? "rgb24" : "bgra"};
+        if (!checked())
             args.insert(args.end(), {"--width", narrow(value(width)), "--height", narrow(value(height))});
-        }
         std::vector<char*> argv;
         for (auto& arg : args) argv.push_back(arg.data());
         return frame_sender::parse_arguments(int(argv.size()), argv.data());
@@ -313,6 +408,7 @@ class Window {
             stop_.store(false);
             finished_.store(false);
             send_progress_.reset();
+            pending_settings_ = settings;
             displayed_stage_.reset();
             SetWindowTextW(control(activity), L"");
             buffer_.take();
@@ -493,10 +589,13 @@ class Window {
         const auto messages = buffer_.take();
         if (!messages.empty())
             append_log(messages);
+        save_working_settings();
         if (worker_.joinable() && !stop_.load(std::memory_order_relaxed))
             show_sender_progress();
         if (worker_.joinable() && finished_.load(std::memory_order_acquire)) {
             worker_.join();
+            save_working_settings();
+            pending_settings_.reset();
             restore_streams();
             append_log(buffer_.take());
             if (closing_) {
@@ -531,6 +630,11 @@ class Window {
         add(width, L"EDIT", L"320", WS_TABSTOP | ES_NUMBER, WS_EX_CLIENTEDGE);
         add(height_label, L"STATIC", L"Crop &height");
         add(height, L"EDIT", L"320", WS_TABSTOP | ES_NUMBER, WS_EX_CLIENTEDGE);
+        add(format_label, L"STATIC", L"Pixel fo&rmat");
+        add(pixel_format, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+        SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"BGRA"));
+        SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"RGB24"));
+        SendMessageW(control(pixel_format), CB_SETCURSEL, 0, 0);
         add(fps_label, L"STATIC", L"Max &FPS (0 = auto)");
         add(fps, L"EDIT", L"0", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE);
         add(start, L"BUTTON", L"&Start sending", WS_TABSTOP | BS_DEFPUSHBUTTON);
@@ -548,8 +652,9 @@ class Window {
         EnableWindow(control(remote_test), FALSE);
         SendMessageW(control(remote_key), EM_SETLIMITTEXT, 64, 0);
         SendMessageW(control(host), CB_LIMITTEXT, 21, 0);
-        for (int id : {port, width, height, fps})
+        for (int id : {port, width, height})
             SendMessageW(control(id), EM_SETLIMITTEXT, 16, 0);
+        SendMessageW(control(fps), EM_SETLIMITTEXT, 24, 0);
         SendMessageW(control(activity), EM_SETLIMITTEXT, 64 * 1024, 0);
         SendMessageW(control(automatic), BM_SETCHECK, BST_CHECKED, 0);
         for (const auto* name : {L"DXGI Desktop Duplication", L"Windows Graphics Capture", L"GDI BitBlt"})
@@ -559,6 +664,10 @@ class Window {
         layout();
         method_description();
         refresh_displays();
+        if (!self_test_) {
+            settings_file_ = settings_path();
+            restore_settings();
+        }
         append_log("Click Find Receiver or enter its IPv4 address, then click Start sending.\n"
                    "Automatic crop waits for Receiver to load its model.\n");
         if (!SetTimer(hwnd_, 1, 30, nullptr))
@@ -566,6 +675,7 @@ class Window {
     }
 
   public:
+    explicit Window(bool self_test) : self_test_(self_test) {}
     // Called by the native entry point's --self-test, without starting capture or UDP.
     bool self_test_feedback() {
         if (SendMessageW(control(remote_toggle), BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
@@ -700,18 +810,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
     wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
     wc.lpszClassName = L"FrameSenderWindow";
     if (!RegisterClassW(&wc)) return 1;
-    Window state;
+    const bool self_test = std::wstring_view(command_line) == L"--self-test";
+    Window state(self_test);
     const UINT dpi = GetDpiForSystem();
     const HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"FrameSender",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(656, int(dpi), 96),
         MulDiv(802, int(dpi), 96), nullptr, nullptr, instance, &state);
     if (!hwnd) return 1;
     // CI verifies native controls and defaults without starting capture/networking.
-    if (std::wstring_view(command_line) == L"--self-test") {
+    if (self_test) {
         const bool valid = GetDlgItem(hwnd, start) && GetDlgItem(hwnd, activity) &&
             GetDlgItem(hwnd, discover) && IsWindowEnabled(GetDlgItem(hwnd, discover)) &&
             (GetWindowLongPtrW(GetDlgItem(hwnd, host), GWL_STYLE) & CBS_DROPDOWN) == CBS_DROPDOWN &&
             SendDlgItemMessageW(hwnd, method, CB_GETCOUNT, 0, 0) == 3 &&
+            SendDlgItemMessageW(hwnd, pixel_format, CB_GETCOUNT, 0, 0) == 2 &&
+            SendDlgItemMessageW(hwnd, pixel_format, CB_GETCURSEL, 0, 0) == 0 &&
             SendDlgItemMessageW(hwnd, automatic, BM_GETCHECK, 0, 0) == BST_CHECKED &&
             !IsWindowEnabled(GetDlgItem(hwnd, width)) && !IsWindowEnabled(GetDlgItem(hwnd, stop)) &&
             state.self_test_feedback();

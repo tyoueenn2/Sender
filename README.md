@@ -18,8 +18,8 @@ it requires no browser, web server, or additional GUI framework.
 2. Choose a display and capture method. A description appears below the method.
 3. Leave **Follow Receiver's crop automatically** checked, or uncheck it and enter
    an exact crop width and height (1–1024 pixels each).
-4. Optionally set a maximum FPS. Zero uses available DXGI/WGC frames, or 60 FPS
-   polling for GDI.
+4. Choose **BGRA** or **RGB24** and optionally set a maximum FPS. Zero uses
+   available DXGI/WGC frames, or 60 FPS polling for GDI.
 5. Click **Start sending**. Automatic crop waits for Receiver's crop size.
    Both crop modes wait for the first frame to be sent. **Frames sent locally**
    means the local UDP socket accepted all fragments of at least one frame;
@@ -28,8 +28,11 @@ it requires no browser, web server, or additional GUI framework.
 
 The window stays responsive while sending. Closing it stops the active session
 and releases capture and networking resources. **Refresh** reloads the display
-list while stopped. Settings are validated before starting and are not saved
-between launches. The separate `frame_sender.exe` retains all CLI options below.
+list while stopped. After submitting a complete frame, the app remembers the
+destination, display, capture method, crop mode, pixel format and FPS for the
+next launch. Choose **Start sending** to reconnect. Receiver's live tuning can
+temporarily change the send cap over the video connection. The separate
+`frame_sender.exe` retains all CLI options below.
 
 Discovery needs an updated Receiver running with the UDP video source selected.
 Its window can be open with the session stopped. Allow inbound UDP **39570** on
