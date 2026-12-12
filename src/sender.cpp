@@ -19,6 +19,8 @@
 #include "capture_options.hpp"
 #include "frame_notification.hpp"
 #include "frame_wire.hpp"
+#include "udp_frames.hpp"
+#include "readback.hpp"
 #include "sender.hpp"
 #include "resolution.hpp"
 #include "cursor.hpp"
@@ -286,11 +288,7 @@ class GpuCapture : public Capture {
         frame.width = width;
         frame.height = height;
         frame.capture_ns = capture_ns;
-        frame.pixels.resize(size_t(width) * height * 4);
-        const size_t row_bytes = size_t(width) * 4;
-        for (uint16_t y = 0; y < height; ++y)
-            std::memcpy(frame.pixels.data() + size_t(y) * row_bytes,
-                        static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, row_bytes);
+        frame_sender::read_pixels(frame, mapped.pData, mapped.RowPitch, false);
         return true;
     }
 };
@@ -546,11 +544,7 @@ class GdiCapture : public Capture {
         frame.height = height;
         frame.capture_ns = capture_started;
         next_capture_ns_ = now_ns() + interval_ns_;
-        frame.pixels.resize(size_t(width) * height * 4);
-        std::memcpy(frame.pixels.data(), dib_.pixels, frame.pixels.size());
-        // BI_RGB's fourth byte is undefined; publish an opaque BGRA alpha channel.
-        for (size_t i = 3; i < frame.pixels.size(); i += 4)
-            frame.pixels[i] = 255;
+        frame_sender::read_pixels(frame, dib_.pixels, size_t(width) * 4, true);
         return true;
     }
 };
@@ -627,10 +621,7 @@ class Network {
     Network& operator=(const Network&) = delete;
 };
 
-bool transient_socket_error(int error) {
-    return error == WSAEWOULDBLOCK || error == WSAENOBUFS || error == WSAECONNRESET ||
-           error == WSAENETUNREACH || error == WSAEHOSTUNREACH;
-}
+using frame_sender::transient_socket_error;
 
 bool send_control(SOCKET socket, const uint8_t* data, size_t size) {
     int sent = send(socket, reinterpret_cast<const char*>(data), int(size), 0);
@@ -639,24 +630,6 @@ bool send_control(SOCKET socket, const uint8_t* data, size_t size) {
     if (sent == SOCKET_ERROR && transient_socket_error(WSAGetLastError()))
         return false;
     throw std::runtime_error("UDP control send failed");
-}
-
-frame_sender::SendResult send_frame(SOCKET socket, const CapturedFrame& frame, uint64_t session,
-                                    uint32_t sequence) {
-    return frame_sender::send_frame_fragments(frame, session, sequence,
-        [socket](std::span<const uint8_t> header, std::span<const uint8_t> payload) -> size_t {
-            WSABUF buffers[2] = {
-                {ULONG(header.size()), reinterpret_cast<char*>(const_cast<uint8_t*>(header.data()))},
-                {ULONG(payload.size()), reinterpret_cast<char*>(const_cast<uint8_t*>(payload.data()))}};
-            DWORD sent = 0;
-            if (WSASend(socket, buffers, 2, &sent, 0, nullptr, nullptr) == SOCKET_ERROR) {
-                const int error = WSAGetLastError();
-                if (transient_socket_error(error))
-                    return 0;
-                throw std::runtime_error("UDP frame send failed with Winsock error " + std::to_string(error));
-            }
-            return sent;
-        });
 }
 
 void self_test() {
@@ -949,6 +922,9 @@ int frame_sender::run_cli(int argc, char** argv) {
 int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, VideoSendProgress* progress) {
     try {
         Network network(options.host, options.port, options.send_buffer_mib);
+        const char* legacy = std::getenv("FRAME_SENDER_SINGLE_PACKET");
+        UdpFrameWriter writer(network.socket, legacy && std::string_view(legacy) == "1" ? 1 : 8);
+        std::cout << "UDP fragments per send: " << writer.batch_size() << '\n';
         const uint64_t session = random_session();
         for (const auto& info : frame_sender::capture_methods)
             if (info.method == options.capture_method)
@@ -971,6 +947,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         std::cout << "Pixel format: " << (options.pixel_format == PixelFormat::rgb24 ? "RGB24" : "BGRA") << '\n';
 
         CapturedFrame frame;
+        frame.format = options.pixel_format;
         uint32_t sequence = 0;
         uint64_t captured = 0, sent_frames = 0, dropped = 0, skipped = 0, datagrams = 0, wire_bytes = 0;
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
@@ -1045,10 +1022,10 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
             }
             const int64_t now = now_ns();
             next_send = interval ? acquired_at + interval : 0;
-            frame.format = options.pixel_format;
-            if (frame.format == PixelFormat::rgb24)
-                frame.pixels.resize(pack_rgb24(frame.pixels));
-            const auto result = send_frame(network.socket, frame, session, frame_sequence);
+            const auto previous_batch = writer.batch_size();
+            const auto result = writer.write(frame, session, frame_sequence);
+            if (writer.batch_size() != previous_batch)
+                std::cerr << "UDP segmentation unavailable on this route. Using individual datagrams.\n";
             datagrams += result.datagrams;
             wire_bytes += result.bytes;
             if (result.complete) {

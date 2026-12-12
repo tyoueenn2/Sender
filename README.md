@@ -176,7 +176,13 @@ Receiver must allow inbound UDP on the selected frame port and configure **Sende
 - Windows Graphics Capture wakes on a frame notification. It drains at most
   two frames per acquisition and keeps the newest one.
 - Opt in to `--pixel-format rgb24` for 25% fewer pixel bytes. It preserves
-  RGB channel values and drops alpha, with an in-place CPU conversion.
+  RGB channel values and drops alpha during readback. Compatible x64 CPUs
+  pack 16 pixels at a time. Other processors use the scalar conversion.
+- Sender probes [Windows UDP segmentation](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-udp-socket-options)
+  and submits up to eight fragments of one frame per Winsock call. The wire
+  format and packet sizes are unchanged. Activity shows the batch size.
+  Unsupported systems use individual datagrams. Set the environment variable
+  FRAME_SENDER_SINGLE_PACKET=1 before launch to compare the original path.
 - Heartbeats and clock synchronization use an independent control thread.
 - UDP datagrams stay at or below 1400 bytes to avoid IPv4 fragmentation with a normal 1500-byte MTU.
 - A full socket never blocks capture behind stale pixels. The partial frame is abandoned and a short drain interval allows a later fresh frame to complete.
@@ -253,19 +259,29 @@ stop and restart, and a complete stream to Receiver during disconnects and packe
 
 Open **Keyboard shortcuts** in Receiver and choose **Pair a Sender for shortcuts**.
 Copy the pairing key privately. In the Windows FrameSender GUI, check the
-Receiver IPv4 address, paste the key, and turn on **Control Receiver from this
-PC**. Select **Test shortcuts** and wait for Receiver's acknowledgement. It
+Receiver IPv4 address, paste the key, and turn on **Enable Receiver shortcuts**. Select **Test shortcuts** and wait for Receiver's acknowledgement. It
 works independently of **Start sending**. Both apps must support the feature;
 older builds can still stream video normally.
 
-| Shortcut on either PC | Action |
+Click **Hotkeys** to customize this PC, even before pairing. Pick modifiers
+and a key or choose **Off**. Save to apply. **Restore defaults** fills the
+editor and **Cancel** discards edits. Duplicate combinations disable Save until
+you resolve the conflict. Close the editor before starting a new stream so
+you can check the destination. **Stop** remains available during editing.
+Settings live in
+%LOCALAPPDATA%/FrameSender/hotkeys.txt. Receiver has a separate editor under
+**App settings → Keyboard shortcuts**. Check Activity for shortcuts Windows
+could not register. Select another combination and save to retry.
+
+| Default shortcut | Action |
 | --- | --- |
 | Ctrl+Alt+A | Enable assistance, if Receiver is ready |
 | Ctrl+Alt+F10 | Disarm |
 | Ctrl+Alt+V / H | Show / hide Receiver's preview |
+| Ctrl+Alt+C | Capture or replay according to Receiver settings |
 | Ctrl+Alt+U | Show Receiver status |
 | Ctrl+Alt+Q / E | Previous / next Receiver settings page |
-| Ctrl+Alt+configured model key | Next model, if enabled in Receiver |
+| Ctrl+Alt+backslash | Next model, if enabled in Receiver |
 
 Use **left Alt** rather than AltGr. Windows shortcuts work when the window is
 not in focus. Sender tells you if Windows could not register a key combination.

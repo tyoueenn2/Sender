@@ -51,10 +51,7 @@ inline std::array<uint8_t, frame_header_size> encode_frame_header(const Captured
     return header;
 }
 
-// Submit one frame's datagrams. A partial/error send abandons the frame.
-template <class Send>
-SendResult send_frame_fragments(const CapturedFrame& frame, uint64_t session, uint32_t sequence,
-                                Send&& send) {
+inline uint16_t fragment_count(const CapturedFrame& frame, uint64_t session) {
     const auto format = frame.format;
     if (!session || !frame.width || !frame.height || frame.width > 1024 || frame.height > 1024 ||
         (format != PixelFormat::bgra && format != PixelFormat::rgb24))
@@ -63,7 +60,16 @@ SendResult send_frame_fragments(const CapturedFrame& frame, uint64_t session, ui
     if (frame.pixels.size() != bytes)
         return {};
 
-    const uint16_t count = uint16_t((bytes + frame_stride - 1) / frame_stride);
+    return uint16_t((bytes + frame_stride - 1) / frame_stride);
+}
+
+// Submit one frame's datagrams. A partial/error send abandons the frame.
+template <class Send>
+SendResult send_frame_fragments(const CapturedFrame& frame, uint64_t session, uint32_t sequence,
+                                Send&& send) {
+    const auto count = fragment_count(frame, session);
+    if (!count) return {};
+    const auto bytes = uint32_t(frame.pixels.size());
     SendResult result;
     const std::span<const uint8_t> pixels(frame.pixels);
     for (uint16_t index = 0; index < count; ++index) {
