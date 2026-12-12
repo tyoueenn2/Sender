@@ -1,4 +1,5 @@
 #include "../src/capture_options.hpp"
+#include "../src/readback.hpp"
 #include "../src/frame_notification.hpp"
 
 #include <algorithm>
@@ -32,6 +33,26 @@ int main() {
         const std::array<uint8_t, 9> rgb{3, 2, 1, 6, 5, 4, 9, 8, 7};
         check(rgb_size == rgb.size() && std::ranges::equal(rgb, std::span(pixels).first(rgb_size)),
               "In-place RGB24 conversion changed pixel ordering");
+
+        for (uint16_t width : {1, 7, 15, 16, 17, 31, 32, 33, 319, 320, 641, 1024}) {
+            for (int pad : {0, 1, 64}) {
+                const size_t pitch = width * 4 + pad;
+                std::vector<uint8_t> source(pitch * 5 + 1);
+                for (size_t i = 0; i < source.size(); ++i) source[i] = uint8_t((i * 37 + 13) % 251);
+                for (auto fmt : {PixelFormat::bgra, PixelFormat::rgb24}) for (bool opaque : {true, false}) {
+                    CapturedFrame frame{width, 5, 0, fmt, {}};
+                    read_pixels(frame, source.data() + 1, pitch, opaque);
+                    std::vector<uint8_t> expected;
+                    for (int y = 0; y < 5; ++y)
+                        for (int x = 0; x < width; ++x) {
+                            const auto* p = source.data() + 1 + y*pitch + x*4;
+                            if (fmt == PixelFormat::rgb24) expected.insert(expected.end(), {p[2],p[1],p[0]});
+                            else expected.insert(expected.end(), {p[0],p[1],p[2],uint8_t(opaque ? 255 : p[3])});
+                        }
+                    check(frame.pixels == expected, "Pitched readback changed pixel data");
+                }
+            }
+        }
 
         auto crop = center_crop(1920, 1080, 320, 320);
         check(crop && crop->left == 800 && crop->top == 380 &&

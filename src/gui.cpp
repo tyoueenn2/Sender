@@ -7,6 +7,7 @@
 #include "sender.hpp"
 #include "lan_discovery.hpp"
 #include "remote_shortcuts.hpp"
+#include "hotkeys.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -34,7 +35,8 @@ enum ControlId {
     title = 100, subtitle, host_label, host, discover, port_label, port, display_label, display,
     refresh, method_label, method, description, automatic, width_label, width,
     height_label, height, format_label, pixel_format, fps_label, fps, start, stop, status, status_hint, log_label, activity,
-    remote_toggle, remote_key_label, remote_key, remote_test, remote_message
+    remote_toggle, remote_key_label, remote_key, remote_test, remote_message, edit_keys,
+    key_hint, key_rows, key_save = key_rows + 3 * int(std::size(shortcuts::rows)), key_cancel, key_reset
 };
 
 std::wstring wide(const std::string_view value) {
@@ -122,7 +124,11 @@ class Window {
     std::array<bool, size_t(remote_shortcuts::Action::capture) + 1> hotkeys_{};
     std::array<uint8_t, size_t(remote_shortcuts::Action::capture) + 1> wait_release_{};
     int current_model_key_ = -1;
-    bool hotkey_conflict_ = false;
+    shortcuts::Map bindings_ = shortcuts::defaults();
+    std::filesystem::path keys_file_;
+    std::wstring conflicts_;
+    bool editing_ = false;
+    ULONGLONG next_stats_update_ = 0;
     std::wstring last_remote_status_;
     LogBuffer buffer_;
     std::streambuf* original_out_ = nullptr;
@@ -226,7 +232,7 @@ class Window {
         title_font_ = CreateFontW(-MulDiv(19, int(dpi_), 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH, L"Segoe UI");
-        for (int id = title; id <= remote_message; ++id)
+        for (int id = title; id <= key_reset; ++id)
             SendMessageW(control(id), WM_SETFONT, reinterpret_cast<WPARAM>(id == title ? title_font_ : font_), TRUE);
         if (old) DeleteObject(old);
         if (old_title) DeleteObject(old_title);
@@ -239,39 +245,51 @@ class Window {
         auto place = [&](int id, int x, int y, int width, int height) {
             MoveWindow(control(id), scale(x), scale(y), scale(width), scale(height), TRUE);
         };
-        place(title, 24, 16, w - 48, 36);
-        place(subtitle, 24, 58, w - 48, 24);
+        place(title, 24, 12, w - 48, 36);
+        place(subtitle, 24, 52, w - 48, 24);
         place(host_label, 24, 98, w - 200, 22);
         place(host, 24, 122, w - 320, 220);
         place(discover, w - 280, 122, 120, 28);
         place(port_label, w - 144, 98, 120, 22);
         place(port, w - 144, 122, 120, 28);
-        place(display_label, 24, 166, w - 48, 22);
-        place(display, 24, 190, w - 160, 220);
-        place(refresh, w - 120, 189, 96, 30);
-        place(method_label, 24, 234, w - 48, 22);
-        place(method, 24, 258, w - 48, 180);
-        place(description, 24, 294, w - 48, 56);
-        place(automatic, 24, 356, w - 48, 26);
-        place(width_label, 24, 394, 110, 22);
-        place(width, 24, 418, 110, 28);
-        place(height_label, 150, 394, 110, 22);
-        place(height, 150, 418, 110, 28);
-        place(format_label, 276, 394, w - 478, 22);
-        place(pixel_format, 276, 418, w - 478, 110);
-        place(fps_label, w - 184, 394, 160, 22);
-        place(fps, w - 184, 418, 160, 28);
-        place(start, 24, 466, 140, 36);
-        place(stop, 176, 466, 88, 36);
-        place(status, 280, 473, w - 304, 28);
-        place(status_hint, 24, 510, w - 48, 48);
-        place(remote_toggle, 24, 558, 241, 30);
-        place(remote_key_label, 273, 562, 90, 22);
-        place(remote_key, 365, 558, w - 389, 28);
-        place(remote_message, 24, 595, w - 168, 40);
-        place(remote_test, w - 138, 591, 114, 30);
-        place(log_label, 24, 636, w - 48, 22);
-        place(activity, 24, 660, w - 48, std::max(45, h - 684));
+        // Group the source and capture method on one line to leave room for live feedback.
+        place(display_label, 24, 166, w - 390, 22);
+        place(display, 24, 190, w - 390, 220);
+        place(refresh, w - 356, 189, 90, 30);
+        place(method_label, w - 250, 166, 226, 22);
+        place(method, w - 250, 190, 226, 180);
+        place(description, 24, 226, w - 48, 56);
+        place(automatic, 24, 288, w - 48, 26);
+        place(width_label, 24, 326, 110, 22);
+        place(width, 24, 350, 110, 28);
+        place(height_label, 150, 326, 110, 22);
+        place(height, 150, 350, 110, 28);
+        place(format_label, 276, 326, w - 478, 22);
+        place(pixel_format, 276, 350, w - 478, 110);
+        place(fps_label, w - 184, 326, 160, 22);
+        place(fps, w - 184, 350, 160, 28);
+        place(start, 24, 398, 140, 36);
+        place(stop, 176, 398, 88, 36);
+        place(status, 280, 405, w - 304, 28);
+        place(status_hint, 24, 442, w - 48, 48);
+        place(remote_toggle, 24, 490, 215, 30);
+        place(remote_key_label, 246, 494, 90, 22);
+        place(remote_key, 338, 490, w - 362, 28);
+        place(remote_message, 24, 527, w - 284, 40);
+        place(edit_keys, w - 254, 523, 108, 30);
+        place(remote_test, w - 138, 523, 114, 30);
+        place(log_label, 24, 568, w - 48, 22);
+        place(activity, 24, 592, w - 48, std::max(40, h - 606));
+        place(key_hint, 24, 48, w - 48, 38);
+        for (int i = 0; i < int(bindings_.size()); ++i) {
+            const int id = key_rows + i * 3, y = 86 + i * 29;
+            place(id, 24, y + 3, 148, 23);
+            place(id + 1, 178, y, w - 354, 140);
+            place(id + 2, w - 164, y, 140, 240);
+        }
+        place(key_save, 24, 352, 140, 32);
+        place(key_cancel, 176, 352, 98, 32);
+        place(key_reset, w - 180, 352, 156, 32);
     }
     void method_description() {
         const auto index = SendMessageW(control(method), CB_GETCURSEL, 0, 0);
@@ -283,7 +301,7 @@ class Window {
             EnableWindow(control(id), enable);
         EnableWindow(control(width), enable && !checked());
         EnableWindow(control(height), enable && !checked());
-        EnableWindow(control(start), enable && !displays_.empty());
+        EnableWindow(control(start), enable && !editing_ && !displays_.empty());
         EnableWindow(control(stop), worker_.joinable() && !closing_ && !stop_.load());
     }
     void select_receiver(size_t index) {
@@ -407,7 +425,7 @@ class Window {
             append_log(std::string(error.what()) + "\n");
         }
     }
-    frame_sender::Options options() const {
+    std::string receiver_address() const {
         auto address = narrow(value(host));
         // Windows can display the selected dropdown row before its edit text is replaced.
         for (const auto& receiver : receivers_)
@@ -415,6 +433,10 @@ class Window {
                 address = receiver.ip;
                 break;
             }
+        return address;
+    }
+    frame_sender::Options options() const {
+        const auto address = receiver_address();
         IN_ADDR ipv4{};
         if (InetPtonA(AF_INET, address.c_str(), &ipv4) != 1)
             throw std::runtime_error("Enter a Receiver IPv4 address, for example 192.168.1.10.");
@@ -437,15 +459,16 @@ class Window {
         return frame_sender::parse_arguments(int(argv.size()), argv.data());
     }
     void start_sender() {
-        if (worker_.joinable() || discovery_.valid()) return;
+        if (editing_ || worker_.joinable() || discovery_.valid()) return;
         try {
             const auto settings = options();
             stop_.store(false);
             finished_.store(false);
             send_progress_.reset();
+            next_stats_update_ = 0;
             pending_settings_ = settings;
             displayed_stage_.reset();
-            SetWindowTextW(control(activity), L"");
+            append_log("Starting a new video stream.\n");
             buffer_.take();
             original_out_ = std::cout.rdbuf(&buffer_);
             original_error_ = std::cerr.rdbuf(&buffer_);
@@ -489,9 +512,9 @@ class Window {
         }
         current_model_key_ = -1;
         wait_release_.fill(0);
-        hotkey_conflict_ = false;
+        conflicts_.clear();
     }
-    void disable_shortcuts(const wchar_t* message = L"Receiver shortcuts are off.") {
+    void disable_shortcuts(const wchar_t* message = L"Paste the pairing key, then enable shortcuts.") {
         clear_hotkeys();
         remote_.reset();
         SendMessageW(control(remote_toggle), BM_SETCHECK, BST_UNCHECKED, 0);
@@ -509,7 +532,7 @@ class Window {
             disable_shortcuts(L"Paste the pairing key from Receiver's shortcut setup first.");
             return;
         }
-        const auto destination = narrow(value(host));
+        const auto destination = receiver_address();
         in_addr address{};
         if (inet_pton(AF_INET, destination.c_str(), &address) != 1 ||
             (ntohl(address.s_addr) >> 24) >= 224 || !ntohl(address.s_addr)) {
@@ -524,20 +547,112 @@ class Window {
             disable_shortcuts(L"Could not start Receiver shortcuts. Check the network and try again.");
         }
     }
+    void populate_keys(const shortcuts::Map& map) {
+        for (int i = 0; i < int(map.size()); ++i) {
+            const int id = key_rows + i * 3;
+            const auto c = map[i];
+            auto mod = std::find(std::begin(shortcuts::masks), std::end(shortcuts::masks), c.mods);
+            auto key = std::find(shortcuts::keys.begin(), shortcuts::keys.end(), c.key);
+            SendMessageW(control(id + 1), CB_SETCURSEL, mod - std::begin(shortcuts::masks), 0);
+            SendMessageW(control(id + 2), CB_SETCURSEL, key - shortcuts::keys.begin(), 0);
+        }
+    }
+    void show_keys(bool open) {
+        editing_ = open;
+        if (open) {
+            populate_keys(bindings_);
+            validate_editor();
+        }
+        EnableWindow(control(start), !open && !closing_ && !worker_.joinable() &&
+                     !discovery_.valid() && !displays_.empty());
+        for (int id = subtitle; id <= fps; ++id) ShowWindow(control(id), open ? SW_HIDE : SW_SHOWNA);
+        for (int id = key_hint; id <= key_reset; ++id) ShowWindow(control(id), open ? SW_SHOWNA : SW_HIDE);
+        SendMessageW(control(start), BM_SETSTYLE, open ? BS_PUSHBUTTON : BS_DEFPUSHBUTTON, TRUE);
+        SendMessageW(control(key_save), BM_SETSTYLE, open ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON, TRUE);
+        text(title, open ? L"Receiver shortcuts on this PC" : L"FrameSender");
+        text(edit_keys, open ? L"Cancel edit" : L"&Hotkeys...");
+        if (!self_test_) SetFocus(control(open ? key_rows + 1 : edit_keys));
+    }
+    std::optional<shortcuts::Map> validate_editor() {
+        auto draft = bindings_;
+        for (int i = 0; i < int(draft.size()); ++i) {
+            const int id = key_rows + i * 3;
+            const auto m = SendMessageW(control(id + 1), CB_GETCURSEL, 0, 0);
+            const auto k = SendMessageW(control(id + 2), CB_GETCURSEL, 0, 0);
+            if (m < 0 || k < 0) {
+                EnableWindow(control(key_save), FALSE);
+                text(key_hint, L"Choose a key or Off for every action.");
+                return std::nullopt;
+            }
+            EnableWindow(control(id + 1), k != 0);
+            draft[i] = {shortcuts::masks[m], shortcuts::keys[k]};
+        }
+        const auto issue = shortcuts::validate(draft);
+        EnableWindow(control(key_save), issue.empty());
+        if (!issue.empty()) {
+            text(key_hint, wide(issue).c_str());
+            return std::nullopt;
+        }
+        if (draft != bindings_)
+            text(key_hint, L"Unsaved changes. Save to use these shortcuts on this PC or Cancel to keep your current keys.");
+        else if (!conflicts_.empty())
+            text(key_hint, (L"Unavailable: " + conflicts_ + L". Choose another combination or save to retry.").c_str());
+        else
+            text(key_hint, L"Global while paired. Choose Off to remove a shortcut. Next model requires "
+                           L"keyboard switching on Receiver.");
+        return draft;
+    }
+    void apply_keys() {
+        if (!editing_) return;
+        const auto draft = validate_editor();
+        if (!draft) return;
+        if (!shortcuts::save(keys_file_, *draft)) {
+            text(key_hint, L"Could not save. Check write access to the FrameSender settings folder.");
+            return;
+        }
+        clear_hotkeys();
+        bindings_ = *draft;
+        show_keys(false);
+        append_log("Hotkeys saved on this PC. They are active only while paired.\n");
+        if (remote_ && remote_->connected()) register_hotkeys(remote_->state().model_key);
+    }
+    void create_key_editor() {
+        add(edit_keys, L"BUTTON", L"&Hotkeys...", WS_TABSTOP | BS_PUSHBUTTON);
+        add(key_hint, L"STATIC", L"");
+        for (int i = 0; i < int(bindings_.size()); ++i) {
+            const int id = key_rows + i * 3;
+            add(id, L"STATIC", wide(shortcuts::rows[i].name).c_str());
+            for (int box : {id + 1, id + 2})
+                add(box, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+            for (auto name : shortcuts::modifiers)
+                SendMessageW(control(id + 1), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(name).c_str()));
+            for (auto key : shortcuts::keys)
+                SendMessageW(control(id + 2), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(shortcuts::label(key)).c_str()));
+        }
+        add(key_save, L"BUTTON", L"Save hotkeys", WS_TABSTOP | BS_PUSHBUTTON);
+        add(key_cancel, L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON);
+        add(key_reset, L"BUTTON", L"Restore defaults", WS_TABSTOP | BS_PUSHBUTTON);
+        for (int id = key_hint; id <= key_reset; ++id) ShowWindow(control(id), SW_HIDE);
+    }
     void register_hotkeys(int model_key) {
         if (current_model_key_ == model_key) return;
         clear_hotkeys();
         current_model_key_ = model_key;
-        auto reg = [&](remote_shortcuts::Binding binding) {
-            const auto action = size_t(binding.action);
+        for (size_t i = 0; i < bindings_.size(); ++i) {
+            const auto row = shortcuts::rows[i];
+            const auto chord = bindings_[i];
+            if (!chord.key || (row.action == remote_shortcuts::Action::next_model && !model_key)) continue;
+            const auto action = size_t(row.action);
             hotkeys_[action] = RegisterHotKey(hwnd_, first_hotkey + int(action),
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, binding.key) != FALSE;
-            hotkey_conflict_ |= !hotkeys_[action];
-            if (GetAsyncKeyState(binding.key) & 0x8000)
-                wait_release_[action] = binding.key;
-        };
-        for (const auto binding : remote_shortcuts::fixed_bindings) reg(binding);
-        if (model_key) reg({remote_shortcuts::Action::next_model, uint8_t(model_key)});
+                UINT(chord.mods) | MOD_NOREPEAT, UINT(chord.key)) != FALSE;
+            if (!hotkeys_[action]) {
+                if (!conflicts_.empty()) conflicts_ += L", ";
+                conflicts_ += wide(shortcuts::describe(chord));
+                append_log(std::string(row.name) + " unavailable: " + shortcuts::describe(chord) +
+                           ". Choose another combination in Hotkeys.\n");
+            }
+            if (GetAsyncKeyState(chord.key) & 0x8000) wait_release_[action] = uint8_t(chord.key);
+        }
     }
     void trigger_shortcut(remote_shortcuts::Action action) {
         if (remote_ && remote_->trigger(action))
@@ -554,10 +669,11 @@ class Window {
             return;
         }
         const bool connected = remote_->connected();
-        EnableWindow(control(remote_test), connected);
+        if (connected != (IsWindowEnabled(control(remote_test)) != FALSE))
+            EnableWindow(control(remote_test), connected);
         if (connected)
             register_hotkeys(remote_->state().model_key);
-        else
+        else if (current_model_key_ >= 0)
             clear_hotkeys();
         for (auto& key : wait_release_)
             if (key && !(GetAsyncKeyState(key) & 0x8000))
@@ -587,9 +703,10 @@ class Window {
             else
                 message = L"Receiver applied the shortcut.";
         } else {
-            message = L"Receiver connected. Ctrl+Alt+A arms; Ctrl+Alt+F10 disarms.";
+            message = L"Connected. Arm: " + wide(shortcuts::describe(bindings_[1])) +
+                      L"   Disarm: " + wide(shortcuts::describe(bindings_[0]));
         }
-        if (connected && hotkey_conflict_) message += L" Some shortcuts are in use by another app.";
+        if (connected && !conflicts_.empty()) message = L"Unavailable: " + conflicts_ + L". " + message;
         remote_status(std::move(message));
     }
     void tick() {
@@ -613,7 +730,7 @@ class Window {
                 } else {
                     show_feedback(L"Receivers found", L"Choose an address from the Receiver IPv4 list.");
                     enable_settings(true);
-                    SendMessageW(control(host), CB_SHOWDROPDOWN, TRUE, 0);
+                    if (!editing_) SendMessageW(control(host), CB_SHOWDROPDOWN, TRUE, 0);
                 }
             } catch (const std::exception& error) {
                 show_feedback(L"Discovery failed", L"Check Activity or enter the IPv4 address and video port manually.");
@@ -627,7 +744,12 @@ class Window {
         save_working_settings();
         if (worker_.joinable() && !stop_.load(std::memory_order_relaxed)) {
             show_sender_progress();
-            show_receiver_stats();
+            // Keep command polling responsive without reformatting the stats on every tick.
+            const auto now = GetTickCount64();
+            if (now >= next_stats_update_) {
+                next_stats_update_ = now + 150;
+                show_receiver_stats();
+            }
         }
         if (worker_.joinable() && finished_.load(std::memory_order_acquire)) {
             worker_.join();
@@ -650,12 +772,12 @@ class Window {
     void create() {
         dpi_ = GetDpiForWindow(hwnd_);
         add(title, L"STATIC", L"FrameSender");
-        add(subtitle, L"STATIC", L"Send an exact desktop crop to your Receiver.");
+        add(subtitle, L"STATIC", L"1   Find Receiver          2   Choose a display and crop          3   Start sending");
         add(host_label, L"STATIC", L"Receiver &IPv4");
         add(host, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL);
         text(host, L"127.0.0.1");
         add(discover, L"BUTTON", L"&Find Receiver", WS_TABSTOP | BS_PUSHBUTTON);
-        add(port_label, L"STATIC", L"UDP &port");
+        add(port_label, L"STATIC", L"Video UDP &port");
         add(port, L"EDIT", L"5000", WS_TABSTOP | ES_NUMBER, WS_EX_CLIENTEDGE);
         add(display_label, L"STATIC", L"&Display");
         add(display, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
@@ -679,14 +801,14 @@ class Window {
         add(stop, L"BUTTON", L"S&top", WS_TABSTOP | BS_PUSHBUTTON);
         add(status, L"STATIC", L"Ready");
         add(status_hint, L"STATIC", L"");
-        add(log_label, L"STATIC", L"Activity");
+        add(log_label, L"STATIC", L"Activity and connection details");
         add(activity, L"EDIT", L"", WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
             WS_EX_CLIENTEDGE);
-        add(remote_toggle, L"BUTTON", L"Control Receiver from this PC", WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(remote_toggle, L"BUTTON", L"Enable Receiver shortcuts", WS_TABSTOP | BS_AUTOCHECKBOX);
         add(remote_key_label, L"STATIC", L"Pairing &key");
         add(remote_key, L"EDIT", L"", WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE);
         add(remote_test, L"BUTTON", L"Test shortcuts", WS_TABSTOP | BS_PUSHBUTTON);
-        add(remote_message, L"STATIC", L"Receiver shortcuts are off.");
+        add(remote_message, L"STATIC", L"Paste the pairing key, then enable shortcuts.");
         EnableWindow(control(remote_test), FALSE);
         SendMessageW(control(remote_key), EM_SETLIMITTEXT, 64, 0);
         SendMessageW(control(host), CB_LIMITTEXT, 21, 0);
@@ -698,6 +820,7 @@ class Window {
         for (const auto* name : {L"DXGI Desktop Duplication", L"Windows Graphics Capture", L"GDI BitBlt"})
             SendMessageW(control(method), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
         SendMessageW(control(method), CB_SETCURSEL, 0, 0);
+        create_key_editor();
         fonts();
         layout();
         method_description();
@@ -705,6 +828,12 @@ class Window {
         if (!self_test_) {
             settings_file_ = settings_path();
             restore_settings();
+            if (!settings_file_.empty()) {
+                keys_file_ = settings_file_.parent_path() / "hotkeys.txt";
+                std::error_code ec;
+                if (std::filesystem::exists(keys_file_, ec) && !shortcuts::load(keys_file_, bindings_))
+                    append_log("Unreadable hotkeys.txt. Using default shortcuts.\n");
+            }
         }
         append_log("Click Find Receiver or enter its IPv4 address, then click Start sending.\n"
                    "Automatic crop waits for Receiver to load its model.\n");
@@ -716,6 +845,25 @@ class Window {
     explicit Window(bool self_test) : self_test_(self_test) {}
     // Called by the native entry point's --self-test, without starting capture or UDP.
     bool self_test_feedback() {
+        show_keys(true);
+        if (value(key_rows + 2) != L"F10" || value(key_rows + 5) != L"A") return false;
+        SendMessageW(control(key_rows + 2), CB_SETCURSEL, 1, 0);
+        if (IsWindowEnabled(control(start))) return false;
+        auto changed_key = [&] {
+            SendMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(key_rows + 2, CBN_SELCHANGE),
+                         reinterpret_cast<LPARAM>(control(key_rows + 2)));
+        };
+        changed_key();
+        if (IsWindowEnabled(control(key_save)) || value(key_hint).find(L"assigned to both") == std::wstring::npos)
+            return false;
+        SendMessageW(control(key_rows + 2), CB_SETCURSEL, 0, 0);
+        changed_key();
+        if (!IsWindowEnabled(control(key_save)) || IsWindowEnabled(control(key_rows + 1))) return false;
+        SendMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(key_reset, BN_CLICKED), 0);
+        if (!IsWindowEnabled(control(key_rows + 1)) || value(key_rows + 2) != L"F10") return false;
+        SendMessageW(hwnd_, WM_COMMAND, IDCANCEL, 0);
+        if (editing_ || (!displays_.empty() && !IsWindowEnabled(control(start)))) return false;
+        if (bindings_ != shortcuts::defaults()) return false;
         if (SendMessageW(control(remote_toggle), BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
             IsWindowEnabled(control(remote_test)) || remote_) return false;
         SendMessageW(control(remote_toggle), BM_SETCHECK, BST_CHECKED, 0);
@@ -728,6 +876,8 @@ class Window {
             value(host) != L"127.0.0.1" || value(port) != L"5000")
             return false;
         receivers_ = {{"192.0.2.10", 5001}};
+        text(host, L"192.0.2.10:5001");
+        if (receiver_address() != "192.0.2.10") return false;
         select_receiver(0);
         if (value(status) != L"Receiver found" || value(host) != L"192.0.2.10" || value(port) != L"5001")
             return false;
@@ -786,10 +936,29 @@ class Window {
             }
             case WM_GETMINMAXINFO: {
                 auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
-                limits->ptMinTrackSize = {self->scale(656), self->scale(755)};
+                limits->ptMinTrackSize = {self->scale(656), self->scale(690)};
                 return 0;
             }
             case WM_COMMAND:
+                if (self->editing_ && HIWORD(wp) == CBN_SELCHANGE &&
+                    LOWORD(wp) >= key_rows && LOWORD(wp) < key_save) {
+                    self->validate_editor();
+                    return 0;
+                }
+                if (self->editing_ && LOWORD(wp) == IDCANCEL) {
+                    self->show_keys(false);
+                    return 0;
+                }
+                if (HIWORD(wp) == BN_CLICKED) {
+                    if (LOWORD(wp) == edit_keys) self->show_keys(!self->editing_);
+                    if (LOWORD(wp) == key_cancel) self->show_keys(false);
+                    if (LOWORD(wp) == key_save) self->apply_keys();
+                    if (LOWORD(wp) == key_reset) {
+                        self->populate_keys(shortcuts::defaults());
+                        self->validate_editor();
+                        self->text(key_hint, L"Defaults selected. Save hotkeys to apply or Cancel to keep your settings.");
+                    }
+                }
                 if (LOWORD(wp) == remote_toggle && HIWORD(wp) == BN_CLICKED) self->toggle_shortcuts();
                 if (LOWORD(wp) == remote_test && HIWORD(wp) == BN_CLICKED)
                     self->trigger_shortcut(remote_shortcuts::Action::test);
@@ -817,10 +986,18 @@ class Window {
                     const auto index = wp - first_hotkey;
                     const auto action = remote_shortcuts::Action(index);
                     const bool right_alt = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+                    // Ignore queued messages from a previous registration.
+                    const auto row = std::find_if(std::begin(shortcuts::rows), std::end(shortcuts::rows),
+                        [action](auto r) { return r.action == action; });
+                    if (row == std::end(shortcuts::rows)) return 0;
+                    const auto chord = self->bindings_[row - std::begin(shortcuts::rows)];
+                    if (HIWORD(lp) != chord.key || (LOWORD(lp) & 15) != chord.mods) return 0;
                     // AltGr can look like Ctrl+Alt on Windows. Do not treat it as an arm gesture.
                     if (self->hotkeys_[index] && !self->wait_release_[index] && !right_alt &&
                         (action != remote_shortcuts::Action::arm ||
-                         ((GetAsyncKeyState(VK_LMENU) & 0x8000) &&
+                         ((!(chord.mods & MOD_ALT) || (GetAsyncKeyState(VK_LMENU) & 0x8000)) &&
+                          (!(chord.mods & MOD_CONTROL) || (GetAsyncKeyState(VK_CONTROL) & 0x8000)) &&
+                          (!(chord.mods & MOD_SHIFT) || (GetAsyncKeyState(VK_SHIFT) & 0x8000)) &&
                           GetTickCount() - DWORD(GetMessageTime()) < 200)))
                         self->trigger_shortcut(action);
                 }
@@ -866,11 +1043,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
     const UINT dpi = GetDpiForSystem();
     const HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"FrameSender",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(656, int(dpi), 96),
-        MulDiv(802, int(dpi), 96), nullptr, nullptr, instance, &state);
+        MulDiv(720, int(dpi), 96), nullptr, nullptr, instance, &state);
     if (!hwnd) return 1;
     // CI verifies native controls and defaults without starting capture/networking.
     if (self_test) {
-        const bool valid = GetDlgItem(hwnd, start) && GetDlgItem(hwnd, activity) &&
+        const bool valid = GetDlgItem(hwnd, key_save) && SendDlgItemMessageW(hwnd, key_rows + 2, CB_GETCOUNT, 0, 0) == LRESULT(shortcuts::keys.size()) &&
+            GetDlgItem(hwnd, start) && GetDlgItem(hwnd, activity) &&
             GetDlgItem(hwnd, discover) && IsWindowEnabled(GetDlgItem(hwnd, discover)) &&
             (GetWindowLongPtrW(GetDlgItem(hwnd, host), GWL_STYLE) & CBS_DROPDOWN) == CBS_DROPDOWN &&
             SendDlgItemMessageW(hwnd, method, CB_GETCOUNT, 0, 0) == 3 &&
