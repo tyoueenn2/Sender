@@ -48,7 +48,7 @@ class UdpFrameWriter {
     }
     unsigned batch_size() const { return batch_; }
 
-    SendResult write(const CapturedFrame& frame, uint64_t session, uint32_t sequence) {
+    SendResult write(const FrameView& frame, uint64_t session, uint32_t sequence) {
         if (batch_ == 1) {
             return send_frame_fragments(frame, session, sequence, [&](auto header, auto payload) {
                 WSABUF parts[2] = {

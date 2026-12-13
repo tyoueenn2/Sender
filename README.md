@@ -173,6 +173,9 @@ Receiver must allow inbound UDP on the selected frame port and configure **Sende
 - DXGI uses its presentation timestamp, WGC uses its system-relative frame timestamp capped at acquisition time, and GDI uses the copy-start timestamp. WGC's compositor can predict a future presentation; the cap prevents negative capture latency. All timestamps are expressed in monotonic nanoseconds for Receiver's clock synchronization.
 - Capture and packetization favor the newest desktop image. The FPS cap and
   socket recovery checks run before the GPU crop readback or GDI copy.
+- DXGI and WGC send tightly packed BGRA crops directly from the mapped D3D11
+  staging texture during synchronous UDP submission. Padded rows and RGB24
+  still use the CPU buffer. Both paths release the source capture frame before sending.
 - Windows Graphics Capture wakes on a frame notification. It drains at most
   two frames per acquisition and keeps the newest one.
 - Opt in to `--pixel-format rgb24` for 25% fewer pixel bytes. It preserves

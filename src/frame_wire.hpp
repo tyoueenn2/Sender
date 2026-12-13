@@ -3,6 +3,7 @@
 #include "capture_options.hpp"
 #include "cursor.hpp"
 #include <algorithm>
+#include <span>
 #include <vector>
 
 namespace frame_sender {
@@ -10,12 +11,24 @@ namespace frame_sender {
 inline constexpr uint16_t frame_stride = 1352;
 inline constexpr size_t frame_header_size = 48;
 
+// Non-owning bytes for one synchronous submission. Callers keep the
+// backing vector or mapped staging texture alive until write returns.
+struct FrameView {
+    uint16_t width = 0;
+    uint16_t height = 0;
+    int64_t capture_ns = 0;
+    PixelFormat format = PixelFormat::bgra;
+    std::span<const uint8_t> pixels;
+};
+
 struct CapturedFrame {
     uint16_t width = 0;
     uint16_t height = 0;
     int64_t capture_ns = 0;
     PixelFormat format = PixelFormat::bgra;
     std::vector<uint8_t> pixels;
+
+    operator FrameView() const { return {width, height, capture_ns, format, pixels}; }
 };
 
 struct SendResult {
@@ -24,7 +37,7 @@ struct SendResult {
     uint64_t bytes = 0;
 };
 
-inline std::array<uint8_t, frame_header_size> encode_frame_header(const CapturedFrame& frame, uint64_t session,
+inline std::array<uint8_t, frame_header_size> encode_frame_header(const FrameView& frame, uint64_t session,
                                                            uint32_t sequence, uint16_t index, uint16_t count,
                                                            uint32_t offset) {
     using cursor_protocol::put32;
@@ -51,7 +64,7 @@ inline std::array<uint8_t, frame_header_size> encode_frame_header(const Captured
     return header;
 }
 
-inline uint16_t fragment_count(const CapturedFrame& frame, uint64_t session) {
+inline uint16_t fragment_count(const FrameView& frame, uint64_t session) {
     const auto format = frame.format;
     if (!session || !frame.width || !frame.height || frame.width > 1024 || frame.height > 1024 ||
         (format != PixelFormat::bgra && format != PixelFormat::rgb24))
@@ -65,7 +78,7 @@ inline uint16_t fragment_count(const CapturedFrame& frame, uint64_t session) {
 
 // Submit one frame's datagrams. A partial/error send abandons the frame.
 template <class Send>
-SendResult send_frame_fragments(const CapturedFrame& frame, uint64_t session, uint32_t sequence,
+SendResult send_frame_fragments(const FrameView& frame, uint64_t session, uint32_t sequence,
                                 Send&& send) {
     const auto count = fragment_count(frame, session);
     if (!count) return {};
