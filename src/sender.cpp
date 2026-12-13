@@ -25,6 +25,7 @@
 #include "resolution.hpp"
 #include "cursor.hpp"
 #include "stream_rate.hpp"
+#include "gpu_pacing.hpp"
 #include <mutex>
 
 #include <algorithm>
@@ -1021,7 +1022,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 continue; // The request changed while capture was acquiring this frame.
             }
             const int64_t now = now_ns();
-            next_send = interval ? acquired_at + interval : 0;
+            next_send = next_gpu_deadline(next_send, acquired_at, interval);
             const auto previous_batch = writer.batch_size();
             const auto result = writer.write(frame, session, frame_sequence);
             if (writer.batch_size() != previous_batch)
@@ -1040,6 +1041,8 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 // cost only after actual backpressure.
                 const int64_t recovery = std::max<int64_t>(1'000'000, int64_t(frame.pixels.size() * 8));
                 backpressure_until = now + recovery;
+                // Do not retain timing credit across a failed send.
+                next_send = interval ? acquired_at + interval : 0;
             }
 
             if (now >= report_at) {
