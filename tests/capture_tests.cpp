@@ -6,6 +6,7 @@
 #endif
 #include "../src/gdi_pacing.hpp"
 
+#include "../src/gpu_pacing.hpp"
 #include <algorithm>
 #include <future>
 #include <iostream>
@@ -15,6 +16,45 @@
 void check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+static void test_gpu_deadlines() {
+    using namespace frame_sender;
+    constexpr int64_t start = 2'000'000'000, period = 10'000'000;
+    check(next_gpu_deadline(0, start, 0) == 0, "Uncapped mode");
+    check(next_gpu_deadline(0, start, period) == start + period, "Initial rate or reset");
+    check(next_gpu_deadline(start, start + 300'000, period) == start + period,
+          "Small arrival delay should not move the schedule");
+    check(next_gpu_deadline(start, start + 5'000'000, period) == start + 14'000'000,
+          "Lateness credit must be bounded to one millisecond");
+    check(next_gpu_deadline(start, start + period, period) == start + 2 * period,
+          "Missed intervals must not accumulate");
+    for (double fps : {1e-9, 29.97, 60., 120., 240., 1000.}) {
+        const auto step = frame_interval_ns(fps);
+        const auto gap = step - std::min<int64_t>(step / 8, 1'000'000);
+        check(next_gpu_deadline(start, start + step / 2, step) == start + step / 2 + gap,
+              "Minimum adjacent gap");
+        if (fps < 1) continue;
+        int64_t due = 0, accepted = 0, last = 0;
+        // Four candidate arrivals per interval with reproducible jitter.
+        for (int i = 0; i < 20000; ++i) {
+            const auto t = start + i * step / 4 + (i * 7919 % 50000);
+            if (t < due) continue;
+            check(!last || t - last >= gap, "Adjacent frames too close");
+            check(t - start >= accepted * step, "Average cap exceeded");
+            due = next_gpu_deadline(due, t, step);
+            last = t;
+            ++accepted;
+        }
+    }
+    // A late presentation alternating with an on-time one used to drop every
+    // other on-time arrival. Every tick in this trace has its own budget.
+    int64_t next = 0;
+    for (int i = 0; i < 500; ++i) {
+        const auto t = start + i * period + (i % 2) * 100'000;
+        check(t >= next, "Lost a frame after a small scheduling delay");
+        next = next_gpu_deadline(next, t, period);
+    }
 }
 
 int main() {
@@ -40,6 +80,7 @@ int main() {
         check(parse_capture_method("dxgi") == CaptureMethod::dxgi, "DXGI selection failed");
         check(parse_capture_method("wgc") == CaptureMethod::wgc, "WGC selection failed");
         check(parse_capture_method("gdi") == CaptureMethod::gdi, "GDI selection failed");
+        test_gpu_deadlines();
         for (const auto name : {"", "auto", "DXGI", "printwindow", "gdi ", "unknown"})
             check(!parse_capture_method(name), "Invalid capture method was accepted");
         for (size_t i = 0; i < capture_methods.size(); ++i) {

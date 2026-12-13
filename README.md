@@ -158,7 +158,7 @@ Useful options:
 | `--width N --height N` | Manual rectangular center crop |
 | `--capture METHOD` | `dxgi` (default), `wgc`, or `gdi`; see the descriptions above |
 | `--list-capture-methods` | Print capture methods and descriptions without starting capture |
-| `--fps N` | Maximum send rate from 1e-9 to 1000 FPS. Zero sends available DXGI/WGC frames, while GDI polls at 60 FPS. |
+| `--fps N` | Maximum average send rate from 1e-9 to 1000 FPS. Zero sends available DXGI/WGC frames, while GDI polls at 60 FPS. |
 | `--output N` | Display index reported by `--list-outputs` |
 | `--port N` | Receiver UDP frame port; default 5000 |
 | `--pixel-format FORMAT` | Send `bgra` (default) or packed `rgb24` |
@@ -171,6 +171,10 @@ Receiver must allow inbound UDP on the selected frame port and configure **Sende
 ## Latency behavior
 
 - DXGI uses its presentation timestamp, WGC uses its system-relative frame timestamp capped at acquisition time, and GDI uses the copy-start timestamp. WGC's compositor can predict a future presentation; the cap prevents negative capture latency. All timestamps are expressed in monotonic nanoseconds for Receiver's clock synchronization.
+- Capped DXGI and WGC streams keep a running frame deadline. After a late
+  arrival, the next gap may shorten by up to 1 ms or one eighth of the
+  interval, whichever is smaller. The average cap still applies. A full missed
+  interval or a failed send clears the timing credit. No frames are queued.
 - Capture and packetization favor the newest desktop image. The FPS cap and
   socket recovery checks run before the GPU crop readback or GDI copy.
 - DXGI and WGC send tightly packed BGRA crops directly from the mapped D3D11
