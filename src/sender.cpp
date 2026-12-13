@@ -20,7 +20,7 @@
 #include "frame_notification.hpp"
 #include "frame_wire.hpp"
 #include "udp_frames.hpp"
-#include "readback.hpp"
+#include "gpu_readback.hpp"
 #include "sender.hpp"
 #include "resolution.hpp"
 #include "cursor.hpp"
@@ -52,6 +52,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 using frame_sender::CapturedFrame;
+using frame_sender::GpuReadback;
 using frame_sender::encode_frame_header;
 using frame_sender::frame_header_size;
 using frame_sender::frame_stride;
@@ -228,7 +229,7 @@ class Capture {
         return frame_sender::center_crop(s.width, s.height, width, height).has_value();
     }
 
-    virtual bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
+    virtual bool next(CapturedFrame& frame, GpuReadback& readback, uint16_t width, uint16_t height,
                       const std::function<bool()>& allow_readback) = 0;
 };
 
@@ -267,7 +268,7 @@ class GpuCapture : public Capture {
     }
 
     bool read_crop(ID3D11Texture2D* desktop, CapturedFrame& frame, uint16_t width,
-                   uint16_t height, int64_t capture_ns) {
+                   uint16_t height, int64_t capture_ns, GpuReadback& readback) {
         D3D11_TEXTURE2D_DESC source{};
         desktop->GetDesc(&source);
         const auto crop = frame_sender::center_crop(source.Width, source.Height, width, height);
@@ -278,17 +279,10 @@ class GpuCapture : public Capture {
 
         const D3D11_BOX box{crop->left, crop->top, 0, crop->left + width, crop->top + height, 1};
         context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, desktop, 0, &box);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        checked(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Map center crop");
-        struct Unmap {
-            ID3D11DeviceContext* context;
-            ID3D11Texture2D* texture;
-            ~Unmap() { context->Unmap(texture, 0); }
-        } unmap{context_.Get(), staging_.Get()};
         frame.width = width;
         frame.height = height;
         frame.capture_ns = capture_ns;
-        frame_sender::read_pixels(frame, mapped.pData, mapped.RowPitch, false);
+        checked(readback.map(context_.Get(), staging_.Get(), frame), "Map center crop");
         return true;
     }
 };
@@ -312,7 +306,7 @@ class DesktopCapture : public GpuCapture {
                 "Rotated outputs are not supported; select a landscape output with no rotation");
     }
 
-    bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
+    bool next(CapturedFrame& frame, GpuReadback& readback, uint16_t width, uint16_t height,
               const std::function<bool()>& allow_readback) override {
         check_monitor();
         if (!fits(width, height))
@@ -342,7 +336,7 @@ class DesktopCapture : public GpuCapture {
         ComPtr<ID3D11Texture2D> desktop;
         checked(resource.As(&desktop), "Query desktop texture");
         return read_crop(desktop.Get(), frame, width, height,
-                         qpc_to_ns(information.LastPresentTime.QuadPart));
+                         qpc_to_ns(information.LastPresentTime.QuadPart), readback);
     }
 };
 
@@ -398,7 +392,7 @@ class GraphicsCapture : public GpuCapture {
         try { if (pool_) pool_.Close(); } catch (...) {}
     }
 
-    bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
+    bool next(CapturedFrame& frame, GpuReadback& readback, uint16_t width, uint16_t height,
               const std::function<bool()>& allow_readback) override {
         try {
             check_monitor();
@@ -444,7 +438,7 @@ class GraphicsCapture : public GpuCapture {
             // SystemRelativeTime is QPC-based, in 100 ns units. The compositor can
             // predict a future presentation; never report capture after acquisition.
             const int64_t stamp = std::min<int64_t>(latest.SystemRelativeTime().count() * 100, now_ns());
-            return read_crop(texture.Get(), frame, width, height, stamp);
+            return read_crop(texture.Get(), frame, width, height, stamp, readback);
         } catch (const winrt::hresult_error& error) {
             throw HrError(error.code(), "Acquire Windows Graphics Capture frame");
         }
@@ -516,7 +510,7 @@ class GdiCapture : public Capture {
         next_capture_ns_ = 0;
     }
 
-    bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
+    bool next(CapturedFrame& frame, GpuReadback&, uint16_t width, uint16_t height,
               const std::function<bool()>& allow_readback) override {
         check_monitor();
         const auto g = geometry();
@@ -999,8 +993,9 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 next_send = backpressure_until = 0;
                 std::cout << "Receiver requested exact center crop " << width << 'x' << height << "\n";
             }
+            GpuReadback readback;
             try {
-                if (!capture->next(frame, width, height, allow_readback))
+                if (!capture->next(frame, readback, width, height, allow_readback))
                     continue;
             } catch (const HrError& error) {
                 if (error.value != DXGI_ERROR_ACCESS_LOST)
@@ -1023,7 +1018,10 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
             const int64_t now = now_ns();
             next_send = interval ? acquired_at + interval : 0;
             const auto previous_batch = writer.batch_size();
-            const auto result = writer.write(frame, session, frame_sequence);
+            const auto view = readback.view(frame);
+            const auto frame_bytes = view.pixels.size();
+            const auto result = writer.write(view, session, frame_sequence);
+            readback.release();
             if (writer.batch_size() != previous_batch)
                 std::cerr << "UDP segmentation unavailable on this route. Using individual datagrams.\n";
             datagrams += result.datagrams;
@@ -1038,7 +1036,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 // Let already-queued fragments drain before attempting another complete frame.
                 // One bit/ns is a conservative 1 Gbit/s recovery estimate; faster links pay this
                 // cost only after actual backpressure.
-                const int64_t recovery = std::max<int64_t>(1'000'000, int64_t(frame.pixels.size() * 8));
+                const int64_t recovery = std::max<int64_t>(1'000'000, int64_t(frame_bytes * 8));
                 backpressure_until = now + recovery;
             }
 
