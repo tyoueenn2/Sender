@@ -1,6 +1,10 @@
 #include "../src/capture_options.hpp"
 #include "../src/readback.hpp"
 #include "../src/frame_notification.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../src/gdi_pacing.hpp"
 
 #include <algorithm>
 #include <future>
@@ -16,6 +20,23 @@ void check(bool condition, const char* message) {
 int main() {
     try {
         using namespace frame_sender;
+        GdiPacing pacing;
+        pacing.set_rate(0);
+        check(!pacing.wait_if_early(0), "First capture must be immediate");
+        pacing.started(100);
+        check(pacing.remaining(100) == 16'000'000, "Low FPS must return to the control loop");
+        check(pacing.remaining(5'000'100) == frame_interval_ns(60) - 5'000'000,
+              "GDI copy time must count toward the default interval");
+        pacing.set_rate(240);
+        check(!pacing.remaining(100), "Rate changes must discard the old deadline");
+        pacing.started(200);
+        check(pacing.remaining(200 + frame_interval_ns(240) - 1) == 1, "Early frame");
+        check(!pacing.remaining(200 + frame_interval_ns(240)), "Deadline should be inclusive");
+        pacing.started(50'000'000);
+        check(pacing.remaining(50'000'000) == frame_interval_ns(240), "No catch-up burst");
+        pacing.set_rate(1e-9);
+        pacing.started(100);
+        check(pacing.remaining(101) == 16'000'000, "Time-lapse wait must be bounded");
         check(parse_capture_method("dxgi") == CaptureMethod::dxgi, "DXGI selection failed");
         check(parse_capture_method("wgc") == CaptureMethod::wgc, "WGC selection failed");
         check(parse_capture_method("gdi") == CaptureMethod::gdi, "GDI selection failed");
