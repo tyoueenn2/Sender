@@ -18,6 +18,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include "capture_options.hpp"
 #include "frame_notification.hpp"
+#include "gdi_pacing.hpp"
 #include "frame_wire.hpp"
 #include "udp_frames.hpp"
 #include "readback.hpp"
@@ -476,8 +477,7 @@ class GdiCapture : public Capture {
         }
         ~Dib() { reset(); }
     } dib_;
-    int64_t interval_ns_;
-    int64_t next_capture_ns_ = 0;
+    frame_sender::GdiPacing pacing_;
 
     void make_dib(uint16_t width, uint16_t height) {
         dib_.reset();
@@ -512,8 +512,7 @@ class GdiCapture : public Capture {
     }
 
     void set_poll_rate(double fps) override {
-        interval_ns_ = frame_sender::frame_interval_ns(fps == 0 ? 60 : fps);
-        next_capture_ns_ = 0;
+        pacing_.set_rate(fps);
     }
 
     bool next(CapturedFrame& frame, uint16_t width, uint16_t height,
@@ -524,15 +523,12 @@ class GdiCapture : public Capture {
         if (!crop)
             throw std::runtime_error("Requested crop is larger than the selected output");
         const int64_t now = now_ns();
-        if (now < next_capture_ns_) {
-            // Return at least every 16 ms for Ctrl+C and Receiver size updates.
-            std::this_thread::sleep_for(std::chrono::nanoseconds(
-                std::min<int64_t>(16'000'000, next_capture_ns_ - now)));
+        if (pacing_.wait_if_early(now))
+            return false;
+        if (!allow_readback()) {
+            pacing_.started(now); // Backpressure still limits polling.
             return false;
         }
-        next_capture_ns_ = now + interval_ns_;
-        if (!allow_readback())
-            return false;
         if (dib_.width != width || dib_.height != height)
             make_dib(width, height);
         // Capture physical screen coordinates, including monitors left/above primary.
@@ -543,7 +539,7 @@ class GdiCapture : public Capture {
         frame.width = width;
         frame.height = height;
         frame.capture_ns = capture_started;
-        next_capture_ns_ = now_ns() + interval_ns_;
+        pacing_.started(capture_started);
         frame_sender::read_pixels(frame, dib_.pixels, size_t(width) * 4, true);
         return true;
     }
