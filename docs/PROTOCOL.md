@@ -43,14 +43,14 @@ Each fragment contains a 48-byte header followed by up to 1352 bytes of uncompre
 |---:|---:|---|
 | 0 | 4 | ASCII `UVF1` |
 | 4 | 1 | Version 1 |
-| 5 | 1 | Format 2 for BGRA32 (default), 1 for RGB24 |
+| 5 | 1 | 1 RGB24, 2 BGRA32 (default), 3 RGB565, 4 JPEG 98 |
 | 6 | 2 | Header length 48 |
 | 8 | 8 | Sender session |
 | 16 | 4 | Frame sequence modulo 2³² |
 | 20 | 8 | Sender monotonic capture time in nanoseconds |
 | 28 | 2 | Crop width |
 | 30 | 2 | Crop height |
-| 32 | 4 | Complete raw-frame byte length |
+| 32 | 4 | Complete encoded frame length |
 | 36 | 2 | Zero-based fragment index |
 | 38 | 2 | Fragment count |
 | 40 | 4 | Payload byte offset |
@@ -58,7 +58,7 @@ Each fragment contains a 48-byte header followed by up to 1352 bytes of uncompre
 | 46 | 2 | Reserved, zero |
 | 48 | variable | Tightly packed pixel bytes |
 
-Rows run top-to-bottom with bytes ordered B, G, R, A for BGRA32 or R, G, B for RGB24. Width and height are each 1–1024. The total byte length is width × height × bytes per pixel (4 for BGRA32 and 3 for RGB24), fragment count is `ceil(total / 1352)`, and the last fragment carries only the remaining bytes. There is no retransmission: fresh frames take priority over incomplete old frames.
+For formats 1 and 2, rows run top-to-bottom with bytes ordered B, G, R, A for BGRA32 or R, G, B for RGB24. Width and height are each 1–1024. The total byte length is width × height × bytes per pixel (4 for BGRA32 and 3 for RGB24), fragment count is `ceil(total / 1352)`, and the last fragment carries only the remaining bytes. There is no retransmission: fresh frames take priority over incomplete old frames.
 
 ## Clock synchronization: UVC1 and UVS1
 
@@ -182,3 +182,21 @@ and Goodbye, which remain available for the current lease. An authenticated
 A client times out commands at 220 ms and stops renewing an unconfirmed
 command's lease; a late ACK cannot change the result. Replies identify the
 specific request and report whether Receiver applied or blocked it.
+
+### Optional compressed frames
+
+The 48-byte UVF1 header and UVN1 crop request stay unchanged. A capable Receiver
+also sends a 16-byte UVT1 datagram alongside UVN1 roughly every 250 ms.
+Bytes 0–3 are ASCII UVT1, byte 4 is 1, byte 5 is 3 (bits 0 and 1 together),
+bytes 6–7 are zero and bytes 8–15 are the current big-endian session ID.
+Only this exact advertisement on the connected control endpoint enables extended
+transmission for one second. Unrecognized or missing capabilities leave the
+Sender on BGRA for either extended selection. Raw selections never change.
+
+- Format 3 is RGB565, two bytes per pixel, little-endian, red in bits 15–11,
+  green in 10–5, blue in 4–0. Expand with zero low bits.
+- Format 4 is one complete baseline 8-bit JPEG per frame, 4:2:0, Sender quality 98.
+  The encoded byte count must be at most 4 MiB. Receiver checks declared dimensions,
+  sampling, JPEG boundaries and decoder status. Bad frames do not replace good frames.
+- Fragment lengths and counts use encoded bytes. Capture size and timestamp
+  describe the original crop. Both formats decode to RGB24 before publication.

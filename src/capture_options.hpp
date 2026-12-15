@@ -46,7 +46,16 @@ inline std::optional<CaptureMethod> parse_capture_method(std::string_view name) 
     return std::nullopt;
 }
 
-enum class PixelFormat : uint8_t { rgb24 = 1, bgra = 2 };
+enum class PixelFormat : uint8_t { rgb24 = 1, bgra = 2, rgb565 = 3, jpeg98 = 4 };
+inline const char* format_name(PixelFormat format) {
+    switch (format) {
+    case PixelFormat::rgb24: return "rgb24";
+    case PixelFormat::bgra: return "bgra";
+    case PixelFormat::rgb565: return "rgb565";
+    case PixelFormat::jpeg98: return "jpeg98";
+    }
+    return "unknown";
+}
 
 inline size_t pack_rgb24(std::span<uint8_t> bgra) {
     size_t out = 0;

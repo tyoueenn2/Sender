@@ -18,7 +18,7 @@ it requires no browser, web server, or additional GUI framework.
 2. Choose a display and capture method. A description appears below the method.
 3. Leave **Follow Receiver's crop automatically** checked, or uncheck it and enter
    an exact crop width and height (1–1024 pixels each).
-4. Choose **BGRA** or **RGB24** and optionally set a maximum FPS. Zero uses
+4. Choose **BGRA**, **RGB24**, **RGB565** or **JPEG 98** and optionally set a maximum FPS. Zero uses
    available DXGI/WGC frames, or 60 FPS polling for GDI.
 5. Click **Start sending**. Automatic crop waits for Receiver's crop size.
    Both crop modes wait for the first frame to be sent. **Frames sent locally**
@@ -140,7 +140,7 @@ WGC starts its capture session when the first crop is ready, avoiding queued
 startup frames while Receiver loads.
 Changing the model or input size in Receiver updates the crop while both programs
 keep running. In color-only mode it follows Receiver's **Capture size** setting.
-Pixels remain an exact, unscaled BGRA center crop.
+The crop stays unscaled. The selected transport controls pixel encoding.
 
 For a fixed 320×320 crop, or a Receiver build without resolution requests:
 
@@ -161,7 +161,7 @@ Useful options:
 | `--fps N` | Maximum average send rate from 1e-9 to 1000 FPS. Zero sends available DXGI/WGC frames, while GDI polls at 60 FPS. |
 | `--output N` | Display index reported by `--list-outputs` |
 | `--port N` | Receiver UDP frame port; default 5000 |
-| `--pixel-format FORMAT` | Send `bgra` (default) or packed `rgb24` |
+| `--pixel-format FORMAT` | Send `bgra` (default), `rgb24`, `rgb565` or `jpeg98` |
 | `--send-buffer-mib N` | UDP queue size, 1–16 MiB; default 2 |
 | `--self-test` | Verify UVF1 wire encoding without opening capture or networking |
 | `--version` | Print the FrameSender version |
@@ -301,3 +301,46 @@ link disarms a session that Sender armed; reconnecting does not arm it again.
 Pairing keys are not saved to disk. Pair again after closing Receiver. Do not
 post or share the key with others. The Receiver PC may need to allow inbound
 UDP 39571 on its private network. Video ports and discovery stay unchanged.
+
+## Optional video transport
+
+BGRA remains the default. Choose RGB565 or JPEG 98 in FrameSender or use
+`--pixel-format rgb565` or `--pixel-format jpeg98`. Receiver accepts both automatically.
+Upgrade Receiver first. With an older peer Sender uses BGRA until it receives
+the session capability. Both options are lossy. Check color masks and model
+accuracy with your actual images.
+
+The native builds fetch pinned libjpeg-turbo 3.1.3 and link it statically.
+Install NASM on x86 for SIMD acceleration. To build offline, set
+`-DUVF_TURBO_SOURCE=/path/to/libjpeg-turbo-3.1.3` to an extracted source tree.
+This software is based in part on the work of the Independent JPEG Group.
+See [libjpeg-turbo notices](docs/libjpeg-turbo-LICENSE.md).
+
+### Benchmark this PC
+
+Double-click **Benchmark.cmd** for guided setup, or use PowerShell from the extracted directory. Set Mbps to your link speed and FPS to
+your intended frame rate. No settings change automatically.
+
+```powershell
+.\frame_sender.exe --benchmark --size 640 --mbps 1000 --fps 120 --frames 200
+.\transport_benchmark.exe --desktop --size 640 --mbps 2500 --fps 240 --frames 200 --csv trial.csv
+```
+
+Both commands exercise real Winsock loopback. The default source is synthetic.
+`--desktop` reads the primary display's center square via GDI into memory only.
+Use a representative moving scene. No image is saved or sent off the PC.
+Alternatively `--input frames.bgra` reads tightly packed square BGRA frames.
+Use a new CSV name for every run. The benchmark shares each crop across all
+four formats in randomized order after five warm-ups. Timings exclude capture,
+inference and device output. The final packet column includes decoding.
+
+The CLI uses a local decoder. Configure Sender with
+`-DUVF_RECEIVER_SOURCE=/path/to/Receiver` to build the standalone
+transport_benchmark executable with the production Receiver reassembler.
+The estimate adds ideal untagged IPv4 serialization to local UDP time. The
+lowest P95 wins among formats without drops whose P95 wire time is under
+both 20 ms and one frame period and whose encode and final packet P95 each
+fit a period. Exit 2 means none qualified. This is a screening estimate.
+Packets can overlap on real links and the other PC can decode at a different
+speed. Repeat under typical load and confirm on the actual two machines.
+A build without C++/WinRT supports DXGI and GDI only.

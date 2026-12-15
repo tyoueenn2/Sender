@@ -44,10 +44,11 @@ void usage() {
               << "  --output INDEX          desktop output from --list-outputs\n"
               << "  --capture METHOD        dxgi (default), wgc, or gdi\n"
               << "  --list-capture-methods  describe capture methods and exit\n"
-              << "  --pixel-format FORMAT  bgra (default) or rgb24\n"
+              << "  --pixel-format FORMAT  bgra (default), rgb24, rgb565 or jpeg98\n"
               << "  --fps FPS               send cap; 0 = new frames (GDI polls at 60)\n"
               << "  --port PORT             Receiver frame port (default 5000)\n"
               << "  --send-buffer-mib MIB   UDP queue, 1..16 (default 2)\n"
+              << "  --benchmark --help      measure transport options locally (use as first option)\n"
               << "  --list-outputs          list displays and exit\n"
               << "  --self-test             verify wire encoding and exit\n"
               << "  --version               show the software version\n"
@@ -92,8 +93,12 @@ frame_sender::Options frame_sender::parse_arguments(int argc, char** argv) {
                 options.pixel_format = frame_sender::PixelFormat::bgra;
             else if (format == "rgb24")
                 options.pixel_format = frame_sender::PixelFormat::rgb24;
+            else if (format == "rgb565")
+                options.pixel_format = frame_sender::PixelFormat::rgb565;
+            else if (format == "jpeg98")
+                options.pixel_format = frame_sender::PixelFormat::jpeg98;
             else
-                throw std::runtime_error("Unknown pixel format: " + format + "; choose bgra or rgb24");
+                throw std::runtime_error("Unknown pixel format: " + format + "; choose bgra, rgb24, rgb565 or jpeg98");
         } else if (argument == "--fps")
             options.fps = parse_fps(next(i, "--fps"));
         else if (argument == "--send-buffer-mib")

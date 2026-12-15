@@ -9,6 +9,8 @@
 #include <mstcpip.h>
 #include <ws2tcpip.h>
 #include <wrl/client.h>
+#if __has_include(<winrt/Windows.Graphics.Capture.h>)
+#define FRAME_SENDER_HAS_WGC 1
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.Graphics.Capture.h>
@@ -16,12 +18,14 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#endif
 #include "capture_options.hpp"
 #include "frame_notification.hpp"
 #include "gdi_pacing.hpp"
 #include "frame_wire.hpp"
 #include "udp_frames.hpp"
 #include "gpu_readback.hpp"
+#include "transport_codec.hpp"
 #include "sender.hpp"
 #include "resolution.hpp"
 #include "cursor.hpp"
@@ -342,6 +346,7 @@ class DesktopCapture : public GpuCapture {
     }
 };
 
+#ifdef FRAME_SENDER_HAS_WGC
 class GraphicsCapture : public GpuCapture {
     struct Apartment {
         Apartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
@@ -447,6 +452,7 @@ class GraphicsCapture : public GpuCapture {
     }
 };
 
+#endif
 class GdiCapture : public Capture {
     struct ScreenDc {
         HDC value = nullptr;
@@ -544,7 +550,12 @@ std::unique_ptr<Capture> make_capture(const Options& options) {
     using frame_sender::CaptureMethod;
     switch (options.capture_method) {
     case CaptureMethod::dxgi: return std::make_unique<DesktopCapture>(options.output);
-    case CaptureMethod::wgc: return std::make_unique<GraphicsCapture>(options.output);
+    case CaptureMethod::wgc:
+#ifdef FRAME_SENDER_HAS_WGC
+        return std::make_unique<GraphicsCapture>(options.output);
+#else
+        throw std::runtime_error("WGC requires the Windows C++/WinRT SDK. Select DXGI or GDI.");
+#endif
     case CaptureMethod::gdi: return std::make_unique<GdiCapture>(options.output, options.fps);
     }
     throw std::runtime_error("Invalid capture method");
@@ -624,6 +635,13 @@ bool send_control(SOCKET socket, const uint8_t* data, size_t size) {
 }
 
 void self_test() {
+    std::array<uint8_t, 16> cap{'U','V','T','1',1,3};
+    cursor_protocol::put64(cap.data()+8, 0x0102030405060708ull);
+    if (!uvf::supports_extended(cap, 0x0102030405060708ull) || uvf::supports_extended(cap, 7))
+        throw std::runtime_error("UVT1 session self-test failed");
+    cap[6] = 1;
+    if (uvf::supports_extended(cap, 0x0102030405060708ull))
+        throw std::runtime_error("UVT1 reserved field self-test failed");
     char executable[] = "frame_sender";
     char manual[] = "--no-sync-resolution";
     char automatic[] = "--sync-resolution";
@@ -666,6 +684,7 @@ class ControlPlane {
     uint64_t session_;
     bool accept_resolution_;
     std::atomic<uint32_t> desired_;
+    std::atomic<int64_t> extended_until_{0};
     std::atomic<uint16_t> requested_fps_{0};
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};
@@ -724,7 +743,9 @@ class ControlPlane {
                         continue;
                     throw std::runtime_error("UDP control receive failed");
                 }
-                if (length == 24 && !std::memcmp(packet.data(), "UVC1", 4) && get32(packet.data() + 4) == 0 &&
+                if (length == 16 && uvf::supports_extended({packet.data(), 16}, session_)) {
+                    extended_until_.store(received + 1'000'000'000, std::memory_order_relaxed);
+                } else if (length == 24 && !std::memcmp(packet.data(), "UVC1", 4) && get32(packet.data() + 4) == 0 &&
                     get64(packet.data() + 8) == session_) {
                     std::array<uint8_t, 40> reply{};
                     std::memcpy(reply.data(), "UVS1", 4);
@@ -837,6 +858,9 @@ class ControlPlane {
         return failed_.load(std::memory_order_relaxed);
     }
 
+    bool extended(int64_t at) const {
+        return at < extended_until_.load(std::memory_order_relaxed);
+    }
     std::pair<uint16_t, uint16_t> desired() const {
         uint32_t value = desired_.load(std::memory_order_acquire);
         return {uint16_t(value >> 16), uint16_t(value)};
@@ -935,10 +959,13 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         else
             std::cout << "Sending fixed center crop " << width << 'x' << height << " to " << options.host
                       << ':' << options.port << "\n";
-        std::cout << "Pixel format: " << (options.pixel_format == PixelFormat::rgb24 ? "RGB24" : "BGRA") << '\n';
+        std::cout << "Pixel format: " << format_name(options.pixel_format) << '\n';
 
         CapturedFrame frame;
-        frame.format = options.pixel_format;
+        const bool encoded = options.pixel_format == PixelFormat::rgb565 || options.pixel_format == PixelFormat::jpeg98;
+        frame.format = encoded ? PixelFormat::bgra : options.pixel_format;
+        uvf::Encoder encoder;
+        std::optional<PixelFormat> announced;
         uint32_t sequence = 0;
         uint64_t captured = 0, sent_frames = 0, dropped = 0, skipped = 0, datagrams = 0, wire_bytes = 0;
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
@@ -1015,7 +1042,21 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
             const int64_t now = now_ns();
             next_send = next_gpu_deadline(next_send, acquired_at, interval);
             const auto previous_batch = writer.batch_size();
-            const auto view = readback.view(frame);
+            auto view = readback.view(frame);
+            if (encoded && control.extended(now)) {
+                view.format = options.pixel_format;
+                view.pixels = encoder.encode(view.pixels, view.width, view.height, uint8_t(view.format));
+                readback.release();
+                if (control.desired() != std::pair{width, height} || stop.load()) {
+                    ++skipped;
+                    continue;
+                }
+            }
+            if (encoded && announced != view.format) {
+                announced = view.format;
+                std::cout << "Active transport: " << format_name(view.format)
+                          << (view.format == PixelFormat::bgra ? " (waiting for Receiver capability)" : "") << '\n';
+            }
             const auto frame_bytes = view.pixels.size();
             const auto result = writer.write(view, session, frame_sequence);
             readback.release();

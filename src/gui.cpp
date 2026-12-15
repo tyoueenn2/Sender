@@ -372,7 +372,7 @@ class Window {
             (synced != 0 && synced != 1) || saved_width < 1 || saved_width > 1024 ||
             saved_height < 1 || saved_height > 1024 || (saved_fps != 0 &&
             (!std::isfinite(saved_fps) || saved_fps < 1e-9 || saved_fps > 1000)) ||
-            (format != 1 && format != 2)) {
+            (format < 1 || format > 4)) {
             append_log("Saved settings could not be read. Using defaults.\n");
             return;
         }
@@ -382,7 +382,7 @@ class Window {
         text(height, std::to_wstring(saved_height).c_str());
         text(fps, fps_text(saved_fps).c_str());
         SendMessageW(control(method), CB_SETCURSEL, WPARAM(saved_method), 0);
-        SendMessageW(control(pixel_format), CB_SETCURSEL, format == 1 ? 1 : 0, 0);
+        SendMessageW(control(pixel_format), CB_SETCURSEL, format == 1 ? 1 : format == 2 ? 0 : format - 1, 0);
         SendMessageW(control(automatic), BM_SETCHECK, synced ? BST_CHECKED : BST_UNCHECKED, 0);
         const auto monitor = wide(device);
         const auto found = std::find_if(displays_.begin(), displays_.end(),
@@ -446,12 +446,15 @@ class Window {
             throw std::runtime_error("Select an attached display, or click Refresh.");
         if (selected_method < 0 || size_t(selected_method) >= frame_sender::capture_methods.size())
             throw std::runtime_error("Select a capture method.");
+        const auto selected_format = SendMessageW(control(pixel_format), CB_GETCURSEL, 0, 0);
+        static constexpr const char* formats[] = {"bgra", "rgb24", "rgb565", "jpeg98"};
+        if (selected_format < 0 || selected_format >= 4) throw std::runtime_error("Select a pixel format.");
         // Use the CLI parser, so the GUI has exactly the same option bounds.
         std::vector<std::string> args{"frame_sender", "--host", address,
             "--port", narrow(value(port)), "--output", std::to_string(displays_[size_t(selected_display)].index),
             "--capture", std::string(frame_sender::capture_methods[size_t(selected_method)].name),
             "--fps", narrow(value(fps)), checked() ? "--sync-resolution" : "--no-sync-resolution",
-            "--pixel-format", SendMessageW(control(pixel_format), CB_GETCURSEL, 0, 0) == 1 ? "rgb24" : "bgra"};
+            "--pixel-format", formats[selected_format]};
         if (!checked())
             args.insert(args.end(), {"--width", narrow(value(width)), "--height", narrow(value(height))});
         std::vector<char*> argv;
@@ -794,6 +797,8 @@ class Window {
         add(pixel_format, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
         SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"BGRA"));
         SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"RGB24"));
+        SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"RGB565"));
+        SendMessageW(control(pixel_format), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"JPEG 98"));
         SendMessageW(control(pixel_format), CB_SETCURSEL, 0, 0);
         add(fps_label, L"STATIC", L"Max &FPS (0 = auto)");
         add(fps, L"EDIT", L"0", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE);
@@ -1052,7 +1057,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
             GetDlgItem(hwnd, discover) && IsWindowEnabled(GetDlgItem(hwnd, discover)) &&
             (GetWindowLongPtrW(GetDlgItem(hwnd, host), GWL_STYLE) & CBS_DROPDOWN) == CBS_DROPDOWN &&
             SendDlgItemMessageW(hwnd, method, CB_GETCOUNT, 0, 0) == 3 &&
-            SendDlgItemMessageW(hwnd, pixel_format, CB_GETCOUNT, 0, 0) == 2 &&
+            SendDlgItemMessageW(hwnd, pixel_format, CB_GETCOUNT, 0, 0) == 4 &&
             SendDlgItemMessageW(hwnd, pixel_format, CB_GETCURSEL, 0, 0) == 0 &&
             SendDlgItemMessageW(hwnd, automatic, BM_GETCHECK, 0, 0) == BST_CHECKED &&
             !IsWindowEnabled(GetDlgItem(hwnd, width)) && !IsWindowEnabled(GetDlgItem(hwnd, stop)) &&

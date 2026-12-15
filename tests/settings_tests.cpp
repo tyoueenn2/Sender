@@ -19,6 +19,10 @@ void check(bool condition, const char* message) {
 int main() {
     try {
         const auto defaults = parse({});
+        check(defaults.pixel_format == frame_sender::PixelFormat::bgra &&
+              parse({"--pixel-format","jpeg98"}).pixel_format == frame_sender::PixelFormat::jpeg98 &&
+              parse({"--pixel-format","rgb565"}).pixel_format == frame_sender::PixelFormat::rgb565,
+              "Transport selection changed");
         check(defaults.sync_resolution && defaults.width == 320 && defaults.height == 320 &&
               defaults.capture_method == frame_sender::CaptureMethod::dxgi && defaults.fps == 0,
               "GUI/CLI defaults diverged");

@@ -67,10 +67,12 @@ inline std::array<uint8_t, frame_header_size> encode_frame_header(const FrameVie
 inline uint16_t fragment_count(const FrameView& frame, uint64_t session) {
     const auto format = frame.format;
     if (!session || !frame.width || !frame.height || frame.width > 1024 || frame.height > 1024 ||
-        (format != PixelFormat::bgra && format != PixelFormat::rgb24))
+        format < PixelFormat::rgb24 || format > PixelFormat::jpeg98)
         return {};
-    const uint32_t bytes = uint32_t(frame.width) * frame.height * (format == PixelFormat::bgra ? 4 : 3);
-    if (frame.pixels.size() != bytes)
+    const auto bytes = frame.pixels.size();
+    const auto n = size_t(frame.width) * frame.height;
+    if (format == PixelFormat::jpeg98 ? (bytes < 4 || bytes > 4 * 1024 * 1024)
+        : bytes != n * (format == PixelFormat::bgra ? 4 : format == PixelFormat::rgb24 ? 3 : 2))
         return {};
 
     return uint16_t((bytes + frame_stride - 1) / frame_stride);
