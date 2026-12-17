@@ -17,6 +17,7 @@ struct Options {
     PixelFormat pixel_format = PixelFormat::bgra;
     double fps = 0;
     int send_buffer_mib = 2;
+    bool audio = false;
     bool sync_resolution = true;
     bool list_outputs = false;
     bool list_capture_methods = false;

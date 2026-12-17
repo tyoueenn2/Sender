@@ -54,6 +54,9 @@
 #include <utility>
 #include <vector>
 
+namespace frame_sender {
+void stream_audio(std::stop_token, std::string, uint64_t);
+}
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -949,6 +952,12 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         uint16_t height = options.sync_resolution ? 0 : options.height;
         if (!options.sync_resolution && !capture->fits(width, height))
             throw std::runtime_error("Initial crop is larger than the selected output");
+        std::jthread audio_worker;
+        if (options.audio) {
+            if (options.port == 39572)
+                throw std::runtime_error("Choose a video port other than audio UDP 39572");
+            audio_worker = std::jthread(stream_audio, options.host, session);
+        }
         ControlPlane control(network.socket, session, options.width, options.height, options.sync_resolution,
                              capture->geometry(), progress);
         if (progress)

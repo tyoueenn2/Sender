@@ -344,3 +344,7 @@ fit a period. Exit 2 means none qualified. This is a screening estimate.
 Packets can overlap on real links and the other PC can decode at a different
 speed. Repeat under typical load and confirm on the actual two machines.
 A build without C++/WinRT supports DXGI and GDI only.
+
+## Optional Spike Tracker audio
+
+The **Send all playback audio** checkbox and CLI `--audio` option are off by default. With this enabled Sender streams the entire default Windows playback mix, including calls, to the same Receiver IPv4 address on UDP 39572. Use only on a trusted private LAN. Audio is unencrypted and continues until Sender stops even if the HUD closes. Open Session → Spike Tracker in Receiver and verify the Sender IP. This stream needs no microphone or audio playback on Receiver. MinGW builds support DXGI and GDI only. Use the Windows SDK build for WGC.
