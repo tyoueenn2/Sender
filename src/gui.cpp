@@ -34,7 +34,7 @@ namespace {
 enum ControlId {
     title = 100, subtitle, host_label, host, discover, port_label, port, display_label, display,
     refresh, method_label, method, description, automatic, width_label, width,
-    height_label, height, format_label, pixel_format, fps_label, fps, start, stop, status, status_hint, log_label, activity,
+    height_label, height, format_label, pixel_format, fps_label, fps, start, stop, status, status_hint, share_audio, log_label, activity,
     remote_toggle, remote_key_label, remote_key, remote_test, remote_message, edit_keys,
     key_hint, key_rows, key_save = key_rows + 3 * int(std::size(shortcuts::rows)), key_cancel, key_reset
 };
@@ -278,8 +278,9 @@ class Window {
         place(remote_message, 24, 527, w - 284, 40);
         place(edit_keys, w - 254, 523, 108, 30);
         place(remote_test, w - 138, 523, 114, 30);
-        place(log_label, 24, 568, w - 48, 22);
-        place(activity, 24, 592, w - 48, std::max(40, h - 606));
+        place(share_audio, 24, 566, w - 48, 24);
+        place(log_label, 24, 592, w - 48, 22);
+        place(activity, 24, 616, w - 48, std::max(40, h - 630));
         place(key_hint, 24, 48, w - 48, 38);
         for (int i = 0; i < int(bindings_.size()); ++i) {
             const int id = key_rows + i * 3, y = 86 + i * 29;
@@ -297,7 +298,7 @@ class Window {
             text(description, wide(frame_sender::capture_methods[size_t(index)].description).c_str());
     }
     void enable_settings(bool enable) {
-        for (int id : {host, discover, port, display, refresh, method, automatic, pixel_format, fps})
+        for (int id : {host, discover, port, display, refresh, method, automatic, pixel_format, fps, share_audio})
             EnableWindow(control(id), enable);
         EnableWindow(control(width), enable && !checked());
         EnableWindow(control(height), enable && !checked());
@@ -457,6 +458,7 @@ class Window {
             "--pixel-format", formats[selected_format]};
         if (!checked())
             args.insert(args.end(), {"--width", narrow(value(width)), "--height", narrow(value(height))});
+        if (SendMessageW(control(share_audio), BM_GETCHECK, 0, 0) == BST_CHECKED) args.emplace_back("--audio");
         std::vector<char*> argv;
         for (auto& arg : args) argv.push_back(arg.data());
         return frame_sender::parse_arguments(int(argv.size()), argv.data());
@@ -802,6 +804,7 @@ class Window {
         SendMessageW(control(pixel_format), CB_SETCURSEL, 0, 0);
         add(fps_label, L"STATIC", L"Max &FPS (0 = auto)");
         add(fps, L"EDIT", L"0", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE);
+        add(share_audio, L"BUTTON", L"Send all playback audio (including calls) to Receiver for Spike Tracker", WS_TABSTOP | BS_AUTOCHECKBOX);
         add(start, L"BUTTON", L"&Start sending", WS_TABSTOP | BS_DEFPUSHBUTTON);
         add(stop, L"BUTTON", L"S&top", WS_TABSTOP | BS_PUSHBUTTON);
         add(status, L"STATIC", L"Ready");
@@ -822,7 +825,13 @@ class Window {
         SendMessageW(control(fps), EM_SETLIMITTEXT, 24, 0);
         SendMessageW(control(activity), EM_SETLIMITTEXT, 64 * 1024, 0);
         SendMessageW(control(automatic), BM_SETCHECK, BST_CHECKED, 0);
-        for (const auto* name : {L"DXGI Desktop Duplication", L"Windows Graphics Capture", L"GDI BitBlt"})
+        for (const auto* name : {L"DXGI Desktop Duplication",
+#if !__has_include(<winrt/Windows.Graphics.Capture.h>)
+             L"WGC unavailable in this build",
+#else
+             L"Windows Graphics Capture",
+#endif
+             L"GDI BitBlt"})
             SendMessageW(control(method), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
         SendMessageW(control(method), CB_SETCURSEL, 0, 0);
         create_key_editor();
@@ -1053,6 +1062,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
     // CI verifies native controls and defaults without starting capture/networking.
     if (self_test) {
         const bool valid = GetDlgItem(hwnd, key_save) && SendDlgItemMessageW(hwnd, key_rows + 2, CB_GETCOUNT, 0, 0) == LRESULT(shortcuts::keys.size()) &&
+            GetDlgItem(hwnd, share_audio) && SendDlgItemMessageW(hwnd, share_audio, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
             GetDlgItem(hwnd, start) && GetDlgItem(hwnd, activity) &&
             GetDlgItem(hwnd, discover) && IsWindowEnabled(GetDlgItem(hwnd, discover)) &&
             (GetWindowLongPtrW(GetDlgItem(hwnd, host), GWL_STYLE) & CBS_DROPDOWN) == CBS_DROPDOWN &&

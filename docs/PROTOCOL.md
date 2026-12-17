@@ -200,3 +200,7 @@ Sender on BGRA for either extended selection. Raw selections never change.
   sampling, JPEG boundaries and decoder status. Bad frames do not replace good frames.
 - Fragment lengths and counts use encoded bytes. Capture size and timestamp
   describe the original crop. Both formats decode to RGB24 before publication.
+
+## Independent SUA1 audio stream
+
+Opt-in UDP 39572 uses little-endian packets with a 40-byte header. Bytes 0–3 are SUA1, byte 4 is type (1 PCM, 2 ping, 3 pong), byte 5 is a discontinuity flag and bytes 6–7 are zero. A 64-bit session ID at 8 and 32-bit sequence at 16 precede four reserved zero bytes. Two 64-bit monotonic microsecond timestamps at 24 and 32 carry first sample time and transmit time. PCM payload is 240 mono int16 samples at 48 kHz. Control messages contain the header only. Receiver sets the first timestamp to its probe time and Sender echoes that timestamp with its own response time in the second field. No changes to video transport are required.

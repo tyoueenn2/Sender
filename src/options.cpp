@@ -36,6 +36,7 @@ void usage() {
     std::cout << "FrameSender " FRAME_SENDER_VERSION
                  " - low-latency, center-crop-only Windows frame sender\n\n"
               << "frame_sender --host RECEIVER_IPV4 [options]\n\n"
+              << "  --audio                 send default output audio on UDP 39572\n"
               << "  --sync-resolution       follow Receiver's capture size (default)\n"
               << "  --no-sync-resolution    use a fixed crop; supports older Receivers\n"
               << "  --size PIXELS           manual square crop (default 320)\n"
@@ -103,6 +104,8 @@ frame_sender::Options frame_sender::parse_arguments(int argc, char** argv) {
             options.fps = parse_fps(next(i, "--fps"));
         else if (argument == "--send-buffer-mib")
             options.send_buffer_mib = int(integer(next(i, "--send-buffer-mib"), "send buffer", 16));
+        else if (argument == "--audio")
+            options.audio = true;
         else if (argument == "--sync-resolution")
             options.sync_resolution = true;
         else if (argument == "--no-sync-resolution")

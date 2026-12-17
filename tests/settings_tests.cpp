@@ -19,6 +19,7 @@ void check(bool condition, const char* message) {
 int main() {
     try {
         const auto defaults = parse({});
+        check(!defaults.audio && parse({"--audio"}).audio, "Audio must require opt-in");
         check(defaults.pixel_format == frame_sender::PixelFormat::bgra &&
               parse({"--pixel-format","jpeg98"}).pixel_format == frame_sender::PixelFormat::jpeg98 &&
               parse({"--pixel-format","rgb565"}).pixel_format == frame_sender::PixelFormat::rgb565,
