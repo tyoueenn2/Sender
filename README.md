@@ -1,88 +1,33 @@
 # FrameSender
 
-Standalone Windows software for sending an exact, uncompressed center crop of a desktop display to the UDP Vision Receiver on another PC.
+[![Build and tests](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml/badge.svg)](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml)
 
-FrameSender offers three documented Windows capture methods: DXGI Desktop Duplication (the default), Windows Graphics Capture, and GDI BitBlt. Each sends an unscaled center crop as raw BGRA8 UVF1 UDP fragments by default. CUDA is not required. DXGI and WGC copy only the crop into a CPU-readable GPU staging texture; GDI copies the crop into a top-down bitmap.
+Stream an exact center crop of a Windows display to [Receiver](https://github.com/tyoueenn2/Receiver) over a wired LAN. FrameSender follows the active model’s input size and sends uncompressed BGRA pixels by default. The Windows package includes a desktop app and a CLI. Neither requires CUDA.
 
-FrameSender does not inject into another process or attempt to bypass protected-content, capture-blocking, or anti-cheat mechanisms. Content masked by Windows remains masked.
+[Windows builds](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml) · [Capture methods](#capture-methods) · [Command line](#command-line) · [Bandwidth](#bandwidth-and-latency) · [Wire protocol](docs/PROTOCOL.md)
 
-## Desktop app
+## Send your first frame
 
-Double-click **`frame_sender_gui.exe`** in the extracted Windows package. The GUI
-uses native Windows controls and the same capture engine as the command-line app;
-it requires no browser, web server, or additional GUI framework.
+1. **On the Receiver PC**, select **Setup → Video → Network video**, save the sending PC’s wired IPv4 address and choose **Start preview**. Allow inbound UDP **39570** for discovery and **5000** for video unless you changed the video port.
+2. **On the Windows 10 or 11 x64 sending PC**, open a successful [Windows build](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml), download **FrameSender-windows-x64** under **Artifacts**, and extract the package ZIP inside. Launch **`frame_sender_gui.exe`**.
+3. Click **Find Receiver**. One match fills in the address and port automatically. For multiple matches, select the right PC from the dropdown. You can also enter its IPv4 address and video port manually.
+4. Select a display, keep **DXGI** for an unrotated display, and leave **Follow Receiver's crop automatically** checked. Start the Receiver session, then click **Start sending**.
+5. Check **Activity** on the sender and completed frames in Receiver’s **Diagnostics**. Open Receiver’s preview to verify the crop.
 
-1. Click **Find Receiver** to discover Receiver apps on your LAN. A single match
-   fills the IPv4 address and video UDP port automatically; for several matches,
-   choose an address from the dropdown. You can also enter the address and port.
-2. Choose a display and capture method. A description appears below the method.
-3. Leave **Follow Receiver's crop automatically** checked, or uncheck it and enter
-   an exact crop width and height (1–1024 pixels each).
-4. Choose **BGRA**, **RGB24**, **RGB565** or **JPEG 98** and optionally set a maximum FPS. Zero uses
-   available DXGI/WGC frames, or 60 FPS polling for GDI.
-5. Click **Start sending**. Automatic crop waits for Receiver's crop size.
-   Both crop modes wait for the first frame to be sent. **Frames sent locally**
-   means the local UDP socket accepted all fragments of at least one frame.
-   With an updated Receiver, the live status also shows its video and detection
-   FPS, input size, timing, mouse readiness, and incomplete or stale frames.
-   Activity shows Sender capture statistics and errors. Click **Stop** to end
-   the session.
+Click **Stop** before changing settings or refreshing the display list. Closing the window stops the stream. After sending a complete frame, the app remembers connection and capture settings. Click **Start sending** to reconnect.
 
-The window stays responsive while sending. Closing it stops the active session
-and releases capture and networking resources. **Refresh** reloads the display
-list while stopped. After submitting a complete frame, the app remembers the
-destination, display, capture method, crop mode, pixel format and FPS for the
-next launch. Choose **Start sending** to reconnect. Receiver's live tuning can
-temporarily change the send cap over the video connection. The separate
-`frame_sender.exe` retains all CLI options below.
+### If the preview stays empty
 
-Discovery needs an updated Receiver running with the UDP video source selected.
-Its window can be open with the session stopped. Allow inbound UDP **39570** on
-the Receiver PC in addition to its video port. Discovery searches the local IPv4
-LAN for about two seconds; routers, guest Wi-Fi isolation, or a firewall can block
-broadcasts. Manual addressing remains available. Start the Receiver session and
-click **Start sending** after choosing the device. Receiver's `sender_ip` in
-`user-settings/setup.json` must still identify this sending PC.
-**Receiver found** confirms discovery only, not that a video session is active.
+| Symptom | What to check |
+| --- | --- |
+| No discovery results | Keep Receiver open with network video selected. Discovery takes about two seconds and works with the session stopped. Routers, guest Wi-Fi and firewalls can block IPv4 broadcasts. Try manual addressing. |
+| Waiting for crop size | Wait for the model to load. Check the sender address and video port on Receiver. For older builds without UVN1, uncheck automatic sizing and enter a fixed width and height (1–1024 pixels each). |
+| Crop exceeds the display | Reduce the input size in Receiver or choose a larger display. |
+| Frames sent but few completed | Lower the FPS cap or crop size and compare [bandwidth requirements](#bandwidth-and-latency) with the link speed. |
 
-## Requirements
+Choose BGRA (default), RGB24, RGB565 or JPEG 98. **Frames sent locally** confirms local UDP submission. Check Receiver for delivery. Receiver can temporarily adjust the FPS cap.
 
-- Windows 10 or Windows 11 x64.
-- Visual Studio 2022 with **Desktop development with C++** and Windows SDK 10.0.19041 or newer (including C++/WinRT headers).
-- CMake 3.24 or newer.
-- A wired LAN. 2.5 GbE or faster is recommended for crops larger than 320×320 at high refresh rates.
-- DXGI requires an unrotated display. WGC and GDI use the display's physical desktop orientation.
-- WGC requires Windows 10 version 2004 or newer and system support for Windows Graphics Capture.
-
-## Build
-
-Open a Developer PowerShell in this directory:
-
-```powershell
-.\build.ps1
-```
-
-Equivalent manual commands:
-
-```powershell
-cmake --preset windows-release
-cmake --build --preset windows-release --target frame_sender frame_sender_gui
-```
-
-The executables are written to `build\Release\frame_sender_gui.exe` (desktop app)
-and `build\Release\frame_sender.exe` (CLI). The ZIP package includes both.
-
-The GitHub Actions workflow builds Windows Release and Debug, checks CLI and GUI initialization, validates shared settings, and runs the resolution/cursor protocol checks. Portable protocol checks also run on Linux in both configurations. Release builds upload a ZIP artifact, and each job retains diagnostics.
-
-To create a standalone ZIP containing the executable and README:
-
-```powershell
-.\package.ps1
-```
-
-## Run
-
-### Capture methods
+## Capture methods
 
 Choose a method with `--capture dxgi`, `--capture wgc`, or `--capture gdi`.
 Omitting the option keeps DXGI. Methods are selected explicitly; a failed method
@@ -92,7 +37,7 @@ reports an error instead of silently changing capture behavior.
 |---|---|---|
 | `dxgi` (default) | DXGI Desktop Duplication reads the composed desktop through Direct3D 11 and copies just the center crop to staging memory. | Suited to high-refresh desktop capture. Sends new desktop presentations and preserves their QPC timestamp. Rejects rotated duplication surfaces. Hardware cursor shapes are not added to the image. |
 | `wgc` | Windows Graphics Capture creates a system-managed monitor capture session, using a two-frame GPU pool and the same crop readback as DXGI. | Requires Windows 10 2004+; excludes the cursor and retains Windows' capture border. Sends available frames with system timestamps capped at acquisition time. Windows or display policy can deny capture. BGRA8 capture of HDR content can differ from DXGI; use SDR for consistent color comparisons. |
-| `gdi` | GDI `BitBlt` copies the visible center crop, including layered windows, into a CPU-readable 32-bit top-down bitmap. | Compatibility option with higher CPU overhead and possible missing hardware overlays or exclusive fullscreen content. Takes repeated snapshots, including on a static desktop, at 60 FPS by default or the requested `--fps` rate. Timestamps mark the start of the copy, and the undefined bitmap alpha byte is set to 255. |
+| `gdi` | GDI `BitBlt` copies the visible center crop, including layered windows, into a CPU-readable 32-bit top-down bitmap. | Compatibility option with higher CPU overhead and possible missing hardware overlays or exclusive fullscreen content. Takes repeated snapshots, including on a static desktop, at 60 FPS by default or the requested `--fps` rate. Timestamps mark completion of the copy, and the undefined bitmap alpha byte is set to 255. |
 
 All methods use Windows APIs from FrameSender's own process, with no injection,
 hooks, drivers, or changes to the captured application. Protected, excluded, or
@@ -101,38 +46,14 @@ grant access to protected content. Cursor position remains available separately
 through the existing Receiver calibration protocol. Each method uses the same
 `--output` indices, exact crop dimensions, resolution sync, and UDP framing.
 
-List the methods and their descriptions without opening capture or networking:
+## Command line
+
+Run these examples in PowerShell from the extracted package folder. Replace `192.168.1.10` with the Receiver PC’s IPv4 address and choose a display index from the list.
 
 ```powershell
-.\build\Release\frame_sender.exe --list-capture-methods
-```
-
-Use WGC with Receiver's automatic crop selection:
-
-```powershell
-.\build\Release\frame_sender.exe --host 192.168.1.10 --capture wgc --output 0
-```
-
-Use GDI for a fixed 320×320 crop at up to 30 snapshots per second:
-
-```powershell
-.\build\Release\frame_sender.exe --host 192.168.1.10 --capture gdi --output 0 --no-sync-resolution --size 320 --fps 30
-```
-
-The implementations follow Microsoft's [Windows Graphics Capture documentation](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture), [BitBlt API](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt), and [CreateDIBSection API](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection).
-
-### Display and crop selection
-
-List available displays:
-
-```powershell
-.\build\Release\frame_sender.exe --list-outputs
-```
-
-Send a center crop matching Receiver's active model automatically:
-
-```powershell
-.\build\Release\frame_sender.exe --host 192.168.1.10 --output 0
+.\frame_sender.exe --list-outputs
+.\frame_sender.exe --list-capture-methods
+.\frame_sender.exe --host 192.168.1.10 --output 0
 ```
 
 FrameSender waits for Receiver to finish loading its model before sending pixels.
@@ -140,35 +61,47 @@ WGC starts its capture session when the first crop is ready, avoiding queued
 startup frames while Receiver loads.
 Changing the model or input size in Receiver updates the crop while both programs
 keep running. In color-only mode it follows Receiver's **Capture size** setting.
-The crop stays unscaled. The selected transport controls pixel encoding.
+Pixels remain an exact, unscaled BGRA center crop.
 
-For a fixed 320×320 crop, or a Receiver build without resolution requests:
+To use Windows Graphics Capture with automatic sizing, run
 
 ```powershell
-.\build\Release\frame_sender.exe --host 192.168.1.10 --output 0 --no-sync-resolution --size 320
+.\frame_sender.exe --host 192.168.1.10 --capture wgc --output 0
 ```
 
-Useful options:
+For a fixed 320×320 crop at up to 30 FPS with GDI, run
+
+```powershell
+.\frame_sender.exe --host 192.168.1.10 --capture gdi --output 0 --no-sync-resolution --size 320 --fps 30
+```
 
 | Option | Meaning |
 |---|---|
+| `--host ADDRESS` | Receiver PC’s IPv4 address |
 | `--sync-resolution` | Follow Receiver's session-bound UVN1 size request; enabled by default |
 | `--no-sync-resolution` | Use manual dimensions; also supports older Receivers |
 | `--size N` | Manual square center crop, 1–1024 pixels; default 320 |
 | `--width N --height N` | Manual rectangular center crop |
 | `--capture METHOD` | `dxgi` (default), `wgc`, or `gdi`; see the descriptions above |
 | `--list-capture-methods` | Print capture methods and descriptions without starting capture |
-| `--fps N` | Maximum average send rate from 1e-9 to 1000 FPS. Zero sends available DXGI/WGC frames, while GDI polls at 60 FPS. |
+| `--fps N` | Maximum send rate; zero sends available DXGI/WGC frames, while GDI polls at 60 FPS |
 | `--output N` | Display index reported by `--list-outputs` |
 | `--port N` | Receiver UDP frame port; default 5000 |
-| `--pixel-format FORMAT` | Send `bgra` (default), `rgb24`, `rgb565` or `jpeg98` |
 | `--send-buffer-mib N` | UDP queue size, 1–16 MiB; default 2 |
 | `--self-test` | Verify UVF1 wire encoding without opening capture or networking |
 | `--version` | Print the FrameSender version |
 
-Receiver must allow inbound UDP on the selected frame port and configure **Sender IPv4** to this PC's wired-LAN address.
+## Bandwidth and latency
 
-## Latency behavior
+Default BGRA uses four bytes per pixel. These rates exclude protocol and Ethernet overhead.
+
+| Crop | 120 FPS | 240 FPS |
+|---:|---:|---:|
+| 160×160 | 98 Mbit/s | 197 Mbit/s |
+| 320×320 | 393 Mbit/s | 786 Mbit/s |
+| 640×640 | 1.57 Gbit/s | 3.15 Gbit/s |
+
+If the requested rate exceeds the physical link, set `--fps` to a sustainable value. Successful UDP submission does not prove delivery; use Receiver's completed-frame and latency metrics for deployment measurements.
 
 - DXGI uses its presentation timestamp, WGC uses its system-relative frame timestamp capped at acquisition time, and GDI uses the copy-start timestamp. WGC's compositor can predict a future presentation; the cap prevents negative capture latency. All timestamps are expressed in monotonic nanoseconds for Receiver's clock synchronization.
 - Capped DXGI and WGC streams keep a running frame deadline. After a late
@@ -197,16 +130,6 @@ Receiver must allow inbound UDP on the selected frame port and configure **Sende
 - A requested crop larger than the selected display reports an error. Choose a
   smaller Receiver input size or a larger display.
 
-Raw BGRA payload rates before protocol and Ethernet overhead:
-
-| Crop | 120 FPS | 240 FPS |
-|---:|---:|---:|
-| 160×160 | 98 Mbit/s | 197 Mbit/s |
-| 320×320 | 393 Mbit/s | 786 Mbit/s |
-| 640×640 | 1.57 Gbit/s | 3.15 Gbit/s |
-
-If the requested rate exceeds the physical link, set `--fps` to a sustainable value. Successful UDP submission does not prove delivery; use Receiver's completed-frame and latency metrics for deployment measurements.
-
 ## Receiver compatibility
 
 FrameSender uses these existing Receiver protocols:
@@ -221,14 +144,36 @@ size changes. Requests are bound to the sender's current session and connected
 Receiver endpoint. Malformed requests, unsupported formats, and stale sessions
 are ignored. Unknown control datagrams are ignored.
 
-Both programs need builds with UVN1 support for automatic sizing. If the sender
-keeps waiting, start Receiver's UDP session and check its **Sender IPv4**, UDP port,
-and firewall rules. Use `--no-sync-resolution` with Receiver builds that predate
-UVN1. Manual senders continue to work with the updated Receiver.
+Updated Receiver builds can request `UVP1`/`UVG1` cursor feedback for automatic
+desktop calibration and verification of move/click/return actions. FrameSender
+reports cursor position, visibility, physical display/crop geometry and an
+associated frame sequence. It does not move the mouse. Feedback continues on a
+static desktop and before the first crop request. No additional command-line
+option is required. See [the protocol](docs/PROTOCOL.md).
 
-The complete byte layouts are documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+## Build and test
 
-Portable UVN1 tests can also run without Windows capture:
+Install Visual Studio 2022 with **Desktop development with C++**, Windows SDK 10.0.19041 or newer (including C++/WinRT headers), and CMake 3.24 or newer.
+
+Open a Developer PowerShell in the repository root and run
+
+```powershell
+.\build.ps1
+```
+
+To build manually, run
+
+```powershell
+cmake --preset windows-release
+cmake --build --preset windows-release --target frame_sender frame_sender_gui
+```
+
+The executables are written to `build\Release\frame_sender_gui.exe` (desktop app)
+and `build\Release\frame_sender.exe` (CLI). The ZIP package includes both.
+
+Run `.\package.ps1` to build a ZIP under `dist\` with both executables, this README and the [protocol reference](docs/PROTOCOL.md).
+
+Portable UVN1 tests can also run without Windows capture.
 
 ```bash
 cmake -S . -B build/protocol-tests -DFRAME_SENDER_TESTS_ONLY=ON
@@ -236,18 +181,7 @@ cmake --build build/protocol-tests
 ctest --test-dir build/protocol-tests --output-on-failure
 ```
 
-## Current validation boundary
-
 CI builds all three capture implementations in Windows Release and Debug and tests method selection, CLI validation, exact crop geometry, and the existing wire protocols. Portable geometry and protocol tests also run on Linux. These checks do not exercise an interactive desktop. Verify exact crop pixels for each method, display-mode recovery, sustained throughput, packet loss, and capture-to-reassembly latency on the deployment PCs before relying on production measurements.
-
-## Receiver calibration feedback
-
-Updated Receiver builds can request `UVP1`/`UVG1` cursor feedback for automatic
-desktop calibration and verification of move/click/return actions. FrameSender
-reports cursor position, visibility, physical display/crop geometry and an
-associated frame sequence. It does not move the mouse. Feedback continues on a
-static desktop and before the first crop request. No additional command-line
-option is required. See [the protocol](docs/PROTOCOL.md).
 
 ## Continuous integration
 
