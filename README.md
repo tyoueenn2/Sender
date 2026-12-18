@@ -1,284 +1,364 @@
+<div align="center">
+
 # FrameSender
 
-[![Build and tests](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml/badge.svg)](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml)
+**Real-time desktop capture and streaming for Receiver.**
 
-Stream an exact center crop of a Windows display to [Receiver](https://github.com/tyoueenn2/Receiver) over a wired LAN. FrameSender follows the active model’s input size and sends uncompressed BGRA pixels by default. The Windows package includes a desktop app and a CLI. Neither requires CUDA.
+[![Build](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml/badge.svg)](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)
+![C++](https://img.shields.io/badge/C++-20-00599C?logo=cplusplus)
+![Platform](https://img.shields.io/badge/Platform-x64-555555)
 
-[Windows builds](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml) · [Capture methods](#capture-methods) · [Command line](#command-line) · [Bandwidth](#bandwidth-and-latency) · [Wire protocol](docs/PROTOCOL.md)
+[**Download**](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml) · [Getting Started](#getting-started) · [Receiver](https://github.com/tyoueenn2/Receiver) · [Report an Issue](https://github.com/tyoueenn2/Sender/issues)
 
-## Send your first frame
+</div>
 
-1. **On the Receiver PC**, select **Setup → Video → Network video**, save the sending PC’s wired IPv4 address and choose **Start preview**. Allow inbound UDP **39570** for discovery and **5000** for video unless you changed the video port.
-2. **On the Windows 10 or 11 x64 sending PC**, open a successful [Windows build](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml), download **FrameSender-windows-x64** under **Artifacts**, and extract the package ZIP inside. Launch **`frame_sender_gui.exe`**.
-3. Click **Find Receiver**. One match fills in the address and port automatically. For multiple matches, select the right PC from the dropdown. You can also enter its IPv4 address and video port manually.
-4. Select a display, keep **DXGI** for an unrotated display, and leave **Follow Receiver's crop automatically** checked. Start the Receiver session, then click **Start sending**.
-5. Check **Activity** on the sender and completed frames in Receiver’s **Diagnostics**. Open Receiver’s preview to verify the crop.
+## About
 
-Click **Stop** before changing settings or refreshing the display list. Closing the window stops the stream. After sending a complete frame, the app remembers connection and capture settings. Click **Start sending** to reconnect.
+FrameSender is a lightweight Windows desktop capture application designed to stream a selected region of your display to [Receiver](https://github.com/tyoueenn2/Receiver) over a local network.
 
-### If the preview stays empty
+As part of Receiver's accessibility ecosystem, FrameSender enables dual-PC configurations where desktop capture runs on one computer and AI processing runs on another.
 
-| Symptom | What to check |
-| --- | --- |
-| No discovery results | Keep Receiver open with network video selected. Discovery takes about two seconds and works with the session stopped. Routers, guest Wi-Fi and firewalls can block IPv4 broadcasts. Try manual addressing. |
-| Waiting for crop size | Wait for the model to load. Check the sender address and video port on Receiver. For older builds without UVN1, uncheck automatic sizing and enter a fixed width and height (1–1024 pixels each). |
-| Crop exceeds the display | Reduce the input size in Receiver or choose a larger display. |
-| Frames sent but few completed | Lower the FPS cap or crop size and compare [bandwidth requirements](#bandwidth-and-latency) with the link speed. |
+FrameSender automatically adapts to Receiver's active model resolution, supports multiple capture methods and video formats, and provides real-time connection and performance information.
 
-Choose BGRA (default), RGB24, RGB565 or JPEG 98. **Frames sent locally** confirms local UDP submission. Check Receiver for delivery. Receiver can temporarily adjust the FPS cap.
+No CUDA installation, dedicated capture card, or additional streaming software is required.
 
-## Capture methods
+## Features
 
-Choose a method with `--capture dxgi`, `--capture wgc`, or `--capture gdi`.
-Omitting the option keeps DXGI. Methods are selected explicitly; a failed method
-reports an error instead of silently changing capture behavior.
+### Desktop capture
 
-| Method | Description | Behavior and limitations |
+- Real-time Windows desktop capture.
+- Three selectable capture methods.
+- Multi-monitor support.
+- Exact center-region capture without image scaling.
+- Automatic capture resolution synchronization.
+- Custom square and rectangular capture dimensions.
+- Configurable frame rate limits.
+
+### Video streaming
+
+- Low-latency UDP video transmission.
+- Uncompressed and compressed video formats.
+- Automatic transport capability negotiation.
+- Frame timestamping and clock synchronization.
+- Latest-frame prioritization.
+- Built-in video transport benchmarking.
+
+### Receiver integration
+
+- Automatic Receiver discovery over the local network.
+- Automatic resolution updates when switching models.
+- Live Receiver performance and connection statistics.
+- Remote keyboard shortcuts with session-based pairing.
+- Cursor position feedback for movement calibration.
+- Optional playback audio streaming for Spike Tracker.
+
+### Interface and usability
+
+- Native Windows desktop interface.
+- Dedicated command-line application.
+- Saved connection and capture preferences.
+- Real-time capture and transmission statistics.
+- Configurable keyboard shortcuts.
+- Built-in connection diagnostics.
+
+## How it works
+
+FrameSender captures the center region of a selected display and transmits it directly to Receiver over your local network.
+
+Receiver communicates its required capture dimensions to FrameSender, allowing the capture region to update automatically when changing models or input resolutions.
+
+Only the requested region of the display is transmitted, reducing bandwidth requirements compared with streaming the entire desktop at the same pixel format and frame rate.
+
+```text
+┌─────────────────────┐          ┌─────────────────────┐
+│     Gaming PC       │          │    Processing PC    │
+│                     │          │                     │
+│      Display        │          │      Receiver       │
+│         │           │          │          │          │
+│         ▼           │          │          ▼          │
+│    FrameSender      │───LAN───▶│    AI Processing    │
+│                     │          │                     │
+│                     │◀─────────│  Resolution & Stats │
+└─────────────────────┘          └─────────────────────┘
+```
+
+FrameSender handles capture and transmission. Receiver handles object detection, tracking, and mouse assistance.
+
+## Compatibility
+
+### System requirements
+
+| Component | Requirement |
+|---|---|
+| Operating system | Windows 10 or Windows 11 |
+| Architecture | 64-bit |
+| Graphics | Direct3D 11 support for GPU capture |
+| Network | Wired local network recommended |
+| CUDA | Not required |
+| Capture card | Not required |
+| Companion application | [Receiver](https://github.com/tyoueenn2/Receiver) |
+
+A 2.5 GbE or faster network connection is recommended for larger capture resolutions at high frame rates.
+
+### Capture methods
+
+FrameSender supports three Windows capture methods, allowing you to choose the most suitable option for your system.
+
+| Method | Technology | Recommended for |
 |---|---|---|
-| `dxgi` (default) | DXGI Desktop Duplication reads the composed desktop through Direct3D 11 and copies just the center crop to staging memory. | Suited to high-refresh desktop capture. Sends new desktop presentations and preserves their QPC timestamp. Rejects rotated duplication surfaces. Hardware cursor shapes are not added to the image. |
-| `wgc` | Windows Graphics Capture creates a system-managed monitor capture session, using a two-frame GPU pool and the same crop readback as DXGI. | Requires Windows 10 2004+; excludes the cursor and retains Windows' capture border. Sends available frames with system timestamps capped at acquisition time. Windows or display policy can deny capture. BGRA8 capture of HDR content can differ from DXGI; use SDR for consistent color comparisons. |
-| `gdi` | GDI `BitBlt` copies the visible center crop, including layered windows, into a CPU-readable 32-bit top-down bitmap. | Compatibility option with higher CPU overhead and possible missing hardware overlays or exclusive fullscreen content. Takes repeated snapshots, including on a static desktop, at 60 FPS by default or the requested `--fps` rate. Timestamps mark completion of the copy, and the undefined bitmap alpha byte is set to 255. |
+| **DXGI** | Desktop Duplication API | General use and high-refresh-rate displays |
+| **WGC** | Windows Graphics Capture | Modern Windows capture environments |
+| **GDI** | BitBlt | Compatibility and troubleshooting |
 
-All methods use Windows APIs from FrameSender's own process, with no injection,
-hooks, drivers, or changes to the captured application. Protected, excluded, or
-unavailable content can remain black or absent. Choosing another method does not
-grant access to protected content. Cursor position remains available separately
-through the existing Receiver calibration protocol. Each method uses the same
-`--output` indices, exact crop dimensions, resolution sync, and UDP framing.
+**DXGI** is the default capture method.
 
-## Command line
+Windows Graphics Capture requires Windows 10 version 2004 or newer and a compatible build. Rotated displays require WGC or GDI.
 
-Run these examples in PowerShell from the extracted package folder. Replace `192.168.1.10` with the Receiver PC’s IPv4 address and choose a display index from the list.
+FrameSender uses standard Windows capture APIs. Content excluded from capture by Windows or individual applications may appear blank or unavailable.
+
+### Video formats
+
+Choose a video format based on your network bandwidth, processing capabilities, and image quality requirements.
+
+| Format | Color depth | Image quality | Bandwidth |
+|---|---|---|---|
+| **BGRA** | 32-bit | Lossless | Highest |
+| **RGB24** | 24-bit | Lossless RGB | High |
+| **RGB565** | 16-bit | Reduced color precision | Medium |
+| **JPEG 98** | Variable | High-quality lossy compression | Content-dependent |
+
+BGRA is the default format and provides the original captured pixel values.
+
+RGB24 preserves RGB color information while removing the unused alpha channel. RGB565 and JPEG 98 reduce bandwidth at the cost of some image fidelity.
+
+When using color-sensitive detection or AI models, verify performance with your selected format.
+
+## Getting started
+
+### 1. Download FrameSender
+
+Download the latest successful Windows build from [GitHub Actions](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml).
+
+1. Open a successful workflow run.
+2. Locate the **Artifacts** section.
+3. Download **FrameSender-windows-x64**.
+4. Extract the downloaded archive and the package ZIP inside.
+
+### 2. Configure Receiver
+
+On the computer running Receiver, follow these steps.
+
+1. Open **Setup**.
+2. Select **Network video**.
+3. Enter the IPv4 address of the computer running FrameSender.
+4. Save the configuration and start the preview.
+
+Ensure both computers are connected to the same local network.
+
+### 3. Configure FrameSender
+
+Launch **`frame_sender_gui.exe`** on the computer you want to capture.
+
+1. Click **Find Receiver**.
+2. Select the detected Receiver.
+3. Choose the display you want to capture.
+4. Select your preferred capture method.
+5. Choose a video format.
+6. Leave automatic resolution synchronization enabled.
+7. Configure an optional frame rate limit.
+
+### 4. Start streaming
+
+Click **Start sending**.
+
+FrameSender will establish communication with Receiver and begin transmitting frames once the requested capture dimensions are available.
+
+Confirm that Receiver's preview displays the expected capture region and reports a live video connection.
+
+Your connection and capture preferences are saved after successfully sending a complete frame.
+
+## Recommended starting settings
+
+The following settings provide a starting point for a typical wired network configuration.
+
+| Setting | Recommended value |
+|---|---|
+| Capture method | DXGI |
+| Video format | BGRA |
+| Automatic resolution | Enabled |
+| Capture display | Primary display |
+| Maximum FPS | 120 FPS for an initial 320×320 test |
+| Video port | 5000 |
+| Playback audio | Disabled |
+
+Adjust the frame rate and video format according to your network capacity and Receiver's processing performance.
+
+## Network and performance
+
+### Bandwidth requirements
+
+Video bandwidth depends on the capture dimensions, pixel format, and frame rate.
+
+The following estimates represent uncompressed BGRA video payloads before network and protocol overhead.
+
+| Resolution | 60 FPS | 120 FPS | 240 FPS |
+|---|---:|---:|---:|
+| 160 × 160 | 49 Mbps | 98 Mbps | 197 Mbps |
+| 224 × 224 | 96 Mbps | 193 Mbps | 385 Mbps |
+| 320 × 320 | 197 Mbps | 393 Mbps | 786 Mbps |
+| 416 × 416 | 332 Mbps | 665 Mbps | 1.33 Gbps |
+| 512 × 512 | 503 Mbps | 1.01 Gbps | 2.01 Gbps |
+| 640 × 640 | 786 Mbps | 1.57 Gbps | 3.15 Gbps |
+
+To reduce network usage, lower the frame rate, select a smaller capture resolution, or choose a more bandwidth-efficient video format.
+
+### Network ports
+
+| Port | Protocol | Purpose |
+|---|---|---|
+| 5000 | UDP | Video transmission and synchronization |
+| 39570 | UDP | Automatic Receiver discovery |
+| 39571 | UDP | Remote keyboard shortcuts |
+| 39572 | UDP | Optional playback audio streaming |
+
+These are the default network ports. Allow the required inbound connections on the Receiver computer's private network firewall.
+
+### Performance benchmarking
+
+FrameSender includes a built-in benchmark utility to help compare video formats and estimate performance on your hardware.
+
+Launch **Benchmark.cmd** and follow the instructions to configure your target resolution, network speed, and frame rate.
+
+The benchmark compares available video formats using local test data. Verify the results with your actual two-computer configuration before settling on a format.
+
+## Remote controls and audio
+
+FrameSender can relay configured keyboard shortcuts to Receiver, allowing you to control supported functions from the capture computer.
+
+To connect remote shortcuts, follow these steps.
+
+1. Open **Keyboard shortcuts** in Receiver.
+2. Select **Pair a Sender for shortcuts**.
+3. Copy the generated pairing key into FrameSender.
+4. Enable **Receiver shortcuts**.
+5. Select **Test shortcuts** to verify the connection.
+
+Pairing keys are temporary and must be renewed after restarting Receiver.
+
+FrameSender can also transmit system playback audio to Receiver for optional features such as Spike Tracker.
+
+> [!IMPORTANT]
+> Playback audio streaming is disabled by default. Enabling it transmits the entire default Windows playback mix, including conversations, notifications, and other applications. Audio is unencrypted and continues until FrameSender stops, even if the Receiver HUD is closed. Use this feature only on a trusted private network.
+
+## Command-line interface
+
+FrameSender includes a standalone command-line application for advanced users and custom launch configurations.
+
+### List available displays
 
 ```powershell
 .\frame_sender.exe --list-outputs
-.\frame_sender.exe --list-capture-methods
+```
+
+### Start automatic capture
+
+```powershell
 .\frame_sender.exe --host 192.168.1.10 --output 0
 ```
 
-FrameSender waits for Receiver to finish loading its model before sending pixels.
-WGC starts its capture session when the first crop is ready, avoiding queued
-startup frames while Receiver loads.
-Changing the model or input size in Receiver updates the crop while both programs
-keep running. In color-only mode it follows Receiver's **Capture size** setting.
-Pixels remain an exact, unscaled BGRA center crop.
-
-To use Windows Graphics Capture with automatic sizing, run
+### Set a fixed capture resolution
 
 ```powershell
-.\frame_sender.exe --host 192.168.1.10 --capture wgc --output 0
+.\frame_sender.exe --host 192.168.1.10 --output 0 --no-sync-resolution --size 320 --fps 120
 ```
 
-For a fixed 320×320 crop at up to 30 FPS with GDI, run
+Replace `192.168.1.10` with your Receiver computer's IPv4 address.
 
-```powershell
-.\frame_sender.exe --host 192.168.1.10 --capture gdi --output 0 --no-sync-resolution --size 320 --fps 30
-```
+## Troubleshooting
 
-| Option | Meaning |
+| Problem | Suggested solution |
 |---|---|
-| `--host ADDRESS` | Receiver PC’s IPv4 address |
-| `--sync-resolution` | Follow Receiver's session-bound UVN1 size request; enabled by default |
-| `--no-sync-resolution` | Use manual dimensions; also supports older Receivers |
-| `--size N` | Manual square center crop, 1–1024 pixels; default 320 |
-| `--width N --height N` | Manual rectangular center crop |
-| `--capture METHOD` | `dxgi` (default), `wgc`, or `gdi`; see the descriptions above |
-| `--list-capture-methods` | Print capture methods and descriptions without starting capture |
-| `--fps N` | Maximum send rate; zero sends available DXGI/WGC frames, while GDI polls at 60 FPS |
-| `--output N` | Display index reported by `--list-outputs` |
-| `--port N` | Receiver UDP frame port; default 5000 |
-| `--send-buffer-mib N` | UDP queue size, 1–16 MiB; default 2 |
-| `--self-test` | Verify UVF1 wire encoding without opening capture or networking |
-| `--version` | Print the FrameSender version |
+| Receiver cannot be discovered | Check firewall settings and ensure both computers are on the same local network. |
+| Waiting for capture resolution | Start Receiver's network preview or live session and verify the configured sender address. |
+| Black or missing image | Verify the selected display and Windows capture permissions. |
+| Low video FPS | Check network bandwidth, capture method, and frame rate limits. |
+| Incomplete frames | Reduce the transmission rate or select a lower-bandwidth video format. |
+| Incorrect capture region | Verify display selection and automatic resolution settings. |
+| Remote shortcuts unavailable | Pair FrameSender with Receiver again and verify the connection. |
 
-## Bandwidth and latency
+## Companion applications
 
-Default BGRA uses four bytes per pixel. These rates exclude protocol and Ethernet overhead.
+| Project | Description |
+|---|---|
+| [Receiver](https://github.com/tyoueenn2/Receiver) | AI-powered object detection, tracking, and accessibility assistance |
+| [FrameSender](https://github.com/tyoueenn2/Sender) | Windows desktop capture and network video streaming |
+| [USB Proxy UDP](https://github.com/tyoueenn2/usb-proxy-udp) | Raspberry Pi-based USB mouse proxy |
 
-| Crop | 120 FPS | 240 FPS |
-|---:|---:|---:|
-| 160×160 | 98 Mbit/s | 197 Mbit/s |
-| 320×320 | 393 Mbit/s | 786 Mbit/s |
-| 640×640 | 1.57 Gbit/s | 3.15 Gbit/s |
+## Documentation
 
-If the requested rate exceeds the physical link, set `--fps` to a sustainable value. Successful UDP submission does not prove delivery; use Receiver's completed-frame and latency metrics for deployment measurements.
+| Guide | Description |
+|---|---|
+| [Receiver Getting Started](https://github.com/tyoueenn2/Receiver/blob/main/docs/GETTING_STARTED.md) | Initial Receiver configuration |
+| [Network Setup](https://github.com/tyoueenn2/Receiver/blob/main/docs/technical/SENDER.md) | Connecting FrameSender and Receiver |
+| [Remote Shortcuts](https://github.com/tyoueenn2/Receiver/blob/main/docs/technical/REMOTE_SHORTCUTS.md) | Pairing and keyboard controls |
+| [Network Protocol](docs/PROTOCOL.md) | Video transmission and synchronization specifications |
 
-- DXGI uses its presentation timestamp, WGC uses its system-relative frame timestamp capped at acquisition time, and GDI uses the copy-start timestamp. WGC's compositor can predict a future presentation; the cap prevents negative capture latency. All timestamps are expressed in monotonic nanoseconds for Receiver's clock synchronization.
-- Capped DXGI and WGC streams keep a running frame deadline. After a late
-  arrival, the next gap may shorten by up to 1 ms or one eighth of the
-  interval, whichever is smaller. The average cap still applies. A full missed
-  interval or a failed send clears the timing credit. No frames are queued.
-- Capture and packetization favor the newest desktop image. The FPS cap and
-  socket recovery checks run before the GPU crop readback or GDI copy.
-- DXGI and WGC send tightly packed BGRA crops directly from the mapped D3D11
-  staging texture during synchronous UDP submission. Padded rows and RGB24
-  still use the CPU buffer. Both paths release the source capture frame before sending.
-- Windows Graphics Capture wakes on a frame notification. It drains at most
-  two frames per acquisition and keeps the newest one.
-- Opt in to `--pixel-format rgb24` for 25% fewer pixel bytes. It preserves
-  RGB channel values and drops alpha during readback. Compatible x64 CPUs
-  pack 16 pixels at a time. Other processors use the scalar conversion.
-- Sender probes [Windows UDP segmentation](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-udp-socket-options)
-  and submits up to eight fragments of one frame per Winsock call. The wire
-  format and packet sizes are unchanged. Activity shows the batch size.
-  Unsupported systems use individual datagrams. Set the environment variable
-  FRAME_SENDER_SINGLE_PACKET=1 before launch to compare the original path.
-- Heartbeats and clock synchronization use an independent control thread.
-- UDP datagrams stay at or below 1400 bytes to avoid IPv4 fragmentation with a normal 1500-byte MTU.
-- A full socket never blocks capture behind stale pixels. The partial frame is abandoned and a short drain interval allows a later fresh frame to complete.
-- `--sync-resolution` changes the exact crop dimensions; it never scales an image.
-- A requested crop larger than the selected display reports an error. Choose a
-  smaller Receiver input size or a larger display.
+## Building from source
 
-## Receiver compatibility
+### Requirements
 
-FrameSender uses these existing Receiver protocols:
+- Visual Studio 2022 with Desktop development with C++.
+- Windows SDK 10.0.19041 or newer.
+- CMake 3.24 or newer.
 
-- `UVH1`: sender ownership heartbeat every 50 ms.
-- `UVC1` / `UVS1`: monotonic clock synchronization.
-- `UVF1`: raw BGRA frame fragments.
-- `UVN1`: Receiver-requested center-crop dimensions, followed by default.
-
-Receiver repeats UVN1 requests every 250 ms and immediately after the active input
-size changes. Requests are bound to the sender's current session and connected
-Receiver endpoint. Malformed requests, unsupported formats, and stale sessions
-are ignored. Unknown control datagrams are ignored.
-
-Updated Receiver builds can request `UVP1`/`UVG1` cursor feedback for automatic
-desktop calibration and verification of move/click/return actions. FrameSender
-reports cursor position, visibility, physical display/crop geometry and an
-associated frame sequence. It does not move the mouse. Feedback continues on a
-static desktop and before the first crop request. No additional command-line
-option is required. See [the protocol](docs/PROTOCOL.md).
-
-## Build and test
-
-Install Visual Studio 2022 with **Desktop development with C++**, Windows SDK 10.0.19041 or newer (including C++/WinRT headers), and CMake 3.24 or newer.
-
-Open a Developer PowerShell in the repository root and run
+Open Developer PowerShell in the repository directory and run
 
 ```powershell
 .\build.ps1
 ```
 
-To build manually, run
+To generate a distributable ZIP package, run
 
 ```powershell
-cmake --preset windows-release
-cmake --build --preset windows-release --target frame_sender frame_sender_gui
+.\package.ps1
 ```
 
-The executables are written to `build\Release\frame_sender_gui.exe` (desktop app)
-and `build\Release\frame_sender.exe` (CLI). The ZIP package includes both.
+## Support
 
-Run `.\package.ps1` to build a ZIP under `dist\` with both executables, this README and the [protocol reference](docs/PROTOCOL.md).
+If you encounter a problem, please [open an issue](https://github.com/tyoueenn2/Sender/issues) and include the following information where applicable.
 
-Portable UVN1 tests can also run without Windows capture.
+- Windows version and hardware specifications.
+- FrameSender and Receiver versions.
+- Capture method and display resolution.
+- Video format and configured frame rate.
+- Network connection speed.
+- Relevant error messages and screenshots.
 
-```bash
-cmake -S . -B build/protocol-tests -DFRAME_SENDER_TESTS_ONLY=ON
-cmake --build build/protocol-tests
-ctest --test-dir build/protocol-tests --output-on-failure
-```
+Remove any sensitive information, including pairing keys and private screen content, before submitting an issue.
 
-CI builds all three capture implementations in Windows Release and Debug and tests method selection, CLI validation, exact crop geometry, and the existing wire protocols. Portable geometry and protocol tests also run on Linux. These checks do not exercise an interactive desktop. Verify exact crop pixels for each method, display-mode recovery, sustained throughput, packet loss, and capture-to-reassembly latency on the deployment PCs before relying on production measurements.
+## Responsible use
 
-## Continuous integration
+FrameSender was developed as a companion application for Receiver's accessibility features.
 
-`Sender CI` requires the Windows x64 Debug and Release builds plus the portable
-Linux checks. Tests exercise the same settings parser as the GUI and CLI,
-assert CLI exit codes and diagnostics, and verify that a short or failed UDP
-fragment aborts the current frame and allows the next one to be sent. Notification
-tests cover both a frame arriving and a capture source closing. Actions retains
-JUnit results and CTest logs on failure.
+Users are responsible for ensuring that screen capture, audio transmission, and application usage comply with applicable privacy requirements and the rules of the platforms they interact with.
 
-Validate real DXGI, Windows Graphics Capture, and GDI sessions on Windows 10/11
-with an interactive desktop. Check display resize and removal, capture permissions,
-stop and restart, and a complete stream to Receiver during disconnects and packet loss.
+## Credits and acknowledgements
 
-## Use Receiver shortcuts from the Sender PC
+FrameSender uses Microsoft's Windows desktop capture technologies and third-party software libraries.
 
-Open **Keyboard shortcuts** in Receiver and choose **Pair a Sender for shortcuts**.
-Copy the pairing key privately. In the Windows FrameSender GUI, check the
-Receiver IPv4 address, paste the key, and turn on **Enable Receiver shortcuts**. Select **Test shortcuts** and wait for Receiver's acknowledgement. It
-works independently of **Start sending**. Both apps must support the feature;
-older builds can still stream video normally.
+- [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api)
+- [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture)
+- [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)
 
-Click **Hotkeys** to customize this PC, even before pairing. Pick modifiers
-and a key or choose **Off**. Save to apply. **Restore defaults** fills the
-editor and **Cancel** discards edits. Duplicate combinations disable Save until
-you resolve the conflict. Close the editor before starting a new stream so
-you can check the destination. **Stop** remains available during editing.
-Settings live in
-%LOCALAPPDATA%/FrameSender/hotkeys.txt. Receiver has a separate editor under
-**App settings → Keyboard shortcuts**. Check Activity for shortcuts Windows
-could not register. Select another combination and save to retry.
+This software is based in part on the work of the Independent JPEG Group. See the [libjpeg-turbo notices](docs/libjpeg-turbo-LICENSE.md).
 
-| Default shortcut | Action |
-| --- | --- |
-| Ctrl+Alt+A | Enable assistance, if Receiver is ready |
-| Ctrl+Alt+F10 | Disarm |
-| Ctrl+Alt+V / H | Show / hide Receiver's preview |
-| Ctrl+Alt+C | Capture or replay according to Receiver settings |
-| Ctrl+Alt+U | Show Receiver status |
-| Ctrl+Alt+Q / E | Previous / next Receiver settings page |
-| Ctrl+Alt+backslash | Next model, if enabled in Receiver |
+---
 
-Use **left Alt** rather than AltGr. Windows shortcuts work when the window is
-not in focus. Sender tells you if Windows could not register a key combination.
-On Linux, Receiver's local shortcuts require focus, but a paired Windows Sender
-can still send them. Receiver reports when a command was applied, blocked,
-or not confirmed. Confirmation describes Receiver's application state, not
-physical device delivery. Turning the feature off or losing the authenticated
-link disarms a session that Sender armed; reconnecting does not arm it again.
+<div align="center">
 
-Pairing keys are not saved to disk. Pair again after closing Receiver. Do not
-post or share the key with others. The Receiver PC may need to allow inbound
-UDP 39571 on its private network. Video ports and discovery stay unchanged.
+**FrameSender**
 
-## Optional video transport
+[Download](https://github.com/tyoueenn2/Sender/actions/workflows/windows-build.yml) · [Receiver](https://github.com/tyoueenn2/Receiver) · [Issues](https://github.com/tyoueenn2/Sender/issues)
 
-BGRA remains the default. Choose RGB565 or JPEG 98 in FrameSender or use
-`--pixel-format rgb565` or `--pixel-format jpeg98`. Receiver accepts both automatically.
-Upgrade Receiver first. With an older peer Sender uses BGRA until it receives
-the session capability. Both options are lossy. Check color masks and model
-accuracy with your actual images.
-
-The native builds fetch pinned libjpeg-turbo 3.1.3 and link it statically.
-Install NASM on x86 for SIMD acceleration. To build offline, set
-`-DUVF_TURBO_SOURCE=/path/to/libjpeg-turbo-3.1.3` to an extracted source tree.
-This software is based in part on the work of the Independent JPEG Group.
-See [libjpeg-turbo notices](docs/libjpeg-turbo-LICENSE.md).
-
-### Benchmark this PC
-
-Double-click **Benchmark.cmd** for guided setup, or use PowerShell from the extracted directory. Set Mbps to your link speed and FPS to
-your intended frame rate. No settings change automatically.
-
-```powershell
-.\frame_sender.exe --benchmark --size 640 --mbps 1000 --fps 120 --frames 200
-.\transport_benchmark.exe --desktop --size 640 --mbps 2500 --fps 240 --frames 200 --csv trial.csv
-```
-
-Both commands exercise real Winsock loopback. The default source is synthetic.
-`--desktop` reads the primary display's center square via GDI into memory only.
-Use a representative moving scene. No image is saved or sent off the PC.
-Alternatively `--input frames.bgra` reads tightly packed square BGRA frames.
-Use a new CSV name for every run. The benchmark shares each crop across all
-four formats in randomized order after five warm-ups. Timings exclude capture,
-inference and device output. The final packet column includes decoding.
-
-The CLI uses a local decoder. Configure Sender with
-`-DUVF_RECEIVER_SOURCE=/path/to/Receiver` to build the standalone
-transport_benchmark executable with the production Receiver reassembler.
-The estimate adds ideal untagged IPv4 serialization to local UDP time. The
-lowest P95 wins among formats without drops whose P95 wire time is under
-both 20 ms and one frame period and whose encode and final packet P95 each
-fit a period. Exit 2 means none qualified. This is a screening estimate.
-Packets can overlap on real links and the other PC can decode at a different
-speed. Repeat under typical load and confirm on the actual two machines.
-A build without C++/WinRT supports DXGI and GDI only.
-
-## Optional Spike Tracker audio
-
-The **Send all playback audio** checkbox and CLI `--audio` option are off by default. With this enabled Sender streams the entire default Windows playback mix, including calls, to the same Receiver IPv4 address on UDP 39572. Use only on a trusted private LAN. Audio is unencrypted and continues until Sender stops even if the HUD closes. Open Session → Spike Tracker in Receiver and verify the Sender IP. This stream needs no microphone or audio playback on Receiver. MinGW builds support DXGI and GDI only. Use the Windows SDK build for WGC.
+</div>
