@@ -23,6 +23,12 @@ FrameSender automatically adapts to Receiver's active model resolution, supports
 
 No CUDA installation, dedicated capture card, or additional streaming software is required.
 
+## Preview
+
+![FrameSender showing Receiver discovery, display selection, automatic crop and streaming controls](docs/images/framesender.png)
+
+Windows interface running under Wine. This example shows the default loopback address. For two PCs, select **Find Receiver** or enter the other computer’s IPv4 address.
+
 ## Features
 
 ### Desktop capture
