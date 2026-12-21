@@ -204,3 +204,16 @@ Sender on BGRA for either extended selection. Raw selections never change.
 ## Independent SUA1 audio stream
 
 Opt-in UDP 39572 uses little-endian packets with a 40-byte header. Bytes 0–3 are SUA1, byte 4 is type (1 PCM, 2 ping, 3 pong), byte 5 is a discontinuity flag and bytes 6–7 are zero. A 64-bit session ID at 8 and 32-bit sequence at 16 precede four reserved zero bytes. Two 64-bit monotonic microsecond timestamps at 24 and 32 carry first sample time and transmit time. PCM payload is 240 mono int16 samples at 48 kHz. Control messages contain the header only. Receiver sets the first timestamp to its probe time and Sender echoes that timestamp with its own response time in the second field. No changes to video transport are required.
+
+## Live transport optimization
+
+On receipt of the 16-byte UVT1 extended-format advertisement, a compatible
+Sender returns the same 16 bytes with magic UVFA. Receiver checks the session
+and endpoint before enabling the format sweep. The 32-byte UVT1 request and
+UVA1 acknowledgment use version 2 at byte 4 and UVF1 format 1–4 at byte 5
+for a temporary format override. Other fields, revisions and lease timing
+match version 1. Version 1 always clears the format override. FPS zero
+uses the local cap even during a format trial. Lease expiry restores both
+local settings. Older peers retain the original FPS-only workflow.
+
+GPU capture tracks strict admissions every half second. If fresh input can sustain the cap but strict pacing delivers under 90%, it uses an average cap with a 60% minimum gap. Strict pacing resumes at 97% or when source arrivals fall below the cap. Set FRAME_SENDER_STRICT_PACING=1 to disable adaptation.
