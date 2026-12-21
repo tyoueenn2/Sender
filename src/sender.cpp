@@ -982,7 +982,15 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         uint32_t sequence = 0;
         uint64_t captured = 0, sent_frames = 0, dropped = 0, skipped = 0, datagrams = 0, wire_bytes = 0;
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
-        int64_t report_at = now_ns() + 1'000'000'000;
+        int64_t report_start = now_ns();
+        uint64_t previous_packets = 0;
+        double link_mbps = 1000;
+        if (const char* value = std::getenv("FRAME_SENDER_LINK_MBPS")) {
+            char* end = nullptr;
+            const double speed = std::strtod(value, &end);
+            if (end != value && !*end && std::isfinite(speed) && speed > 0)
+                link_mbps = speed;
+        }
         int64_t next_send = 0, backpressure_until = 0;
         int applied_fps = -1;
         int64_t interval = 0;
@@ -1105,16 +1113,24 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 next_send = interval ? acquired_at + interval : 0;
             }
 
-            if (now >= report_at) {
-                std::cout << "capture " << (captured - previous_captured) << " fps, sent "
-                          << (sent_frames - previous_sent) << " fps, " << skipped << " paced/skipped, "
+            if (now - report_start >= 1'000'000'000) {
+                const double seconds = double(now - report_start) / 1e9;
+                // The writer already counts 48 UVF1 bytes. Add UDP/IPv4 and Ethernet framing.
+                const double mbps = (double(wire_bytes - previous_bytes) +
+                                     66. * double(datagrams - previous_packets)) * 8e-6 / seconds;
+                std::cout << "capture " << double(captured - previous_captured) / seconds << " fps, sent "
+                          << double(sent_frames - previous_sent) / seconds << " fps, " << skipped << " paced/skipped, "
                           << dropped << " backpressure drops, " << std::fixed << std::setprecision(1)
-                          << double(wire_bytes - previous_bytes) * 8 / 1e6 << " Mbit/s, " << width << 'x'
+                          << mbps << " Mbit/s estimated on wire, " << width << 'x'
                           << height << '\n';
                 previous_captured = captured;
                 previous_sent = sent_frames;
                 previous_bytes = wire_bytes;
-                report_at = now + 1'000'000'000;
+                previous_packets = datagrams;
+                report_start = now;
+                if (mbps >= link_mbps * .95)
+                    std::cout << "Near or above " << link_mbps
+                              << " Mbit/s link budget. Try RGB24, compression or a lower FPS cap.\n";
             }
         }
         stop.store(true, std::memory_order_relaxed);

@@ -217,3 +217,5 @@ uses the local cap even during a format trial. Lease expiry restores both
 local settings. Older peers retain the original FPS-only workflow.
 
 GPU capture tracks strict admissions every half second. If fresh input can sustain the cap but strict pacing delivers under 90%, it uses an average cap with a 60% minimum gap. Strict pacing resumes at 97% or when source arrivals fall below the cap. Set FRAME_SENDER_STRICT_PACING=1 to disable adaptation.
+
+The activity log estimates wire load from actual outgoing datagrams, including IPv4 and Ethernet overhead. It warns at 95% of an assumed 1,000 Mbit/s. Set FRAME_SENDER_LINK_MBPS to your link speed to change this reference.
