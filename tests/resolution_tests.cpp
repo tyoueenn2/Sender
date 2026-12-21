@@ -87,6 +87,13 @@ int main() {
         const stream_rate::Request rate{session, 42, 120};
         check(stream_rate::decode(rate_wire, session) == rate, "Rate request wire mismatch");
         check(stream_rate::encode(rate) == rate_wire, "Rate encoding mismatch");
+        for (uint8_t id = 1; id <= 4; ++id) {
+            const stream_rate::Request trial{session, 43, 0, id};
+            auto wire2 = stream_rate::encode(trial, true);
+            check(stream_rate::decode(wire2, session, true) == trial, "Format ACK mismatch");
+            wire2[5] = 5;
+            check(!stream_rate::decode(wire2, session, true), "Invalid format accepted");
+        }
         const auto ack = stream_rate::encode(rate, true);
         check(ack[2] == 'A' && !stream_rate::decode(ack, session) &&
                   stream_rate::decode(ack, session, true) == rate,

@@ -19,6 +19,21 @@ void check(bool condition, const char* message) {
 }
 
 static void test_gpu_deadlines() {
+    for (int hz : {144,165,180,240,360}) {
+        frame_sender::AdaptivePacing pacing;
+        int accepted = 0;
+        int64_t due = 0;
+        constexpr int64_t step = 1'000'000'000 / 120;
+        for (int i=0; i<5*hz; ++i) {
+            const int64_t at=1'000'000'000LL + i*1'000'000'000LL/hz;
+            pacing.observe(due,at,step,true);
+            if(at<due) continue;
+            if(i>=hz) ++accepted;
+            due=pacing.advance(due,at,step);
+        }
+        check(accepted>=478 && accepted<=481,"Average rate for non-divisible sources");
+        check(pacing.average==(hz<240),"Keep stable integer ratios");
+    }
     using namespace frame_sender;
     constexpr int64_t start = 2'000'000'000, period = 10'000'000;
     check(next_gpu_deadline(0, start, 0) == 0, "Uncapped mode");

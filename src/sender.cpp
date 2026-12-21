@@ -688,7 +688,7 @@ class ControlPlane {
     bool accept_resolution_;
     std::atomic<uint32_t> desired_;
     std::atomic<int64_t> extended_until_{0};
-    std::atomic<uint16_t> requested_fps_{0};
+    std::atomic<uint32_t> requested_fps_{0};
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};
     std::mutex cursor_mutex_;
@@ -747,6 +747,9 @@ class ControlPlane {
                     throw std::runtime_error("UDP control receive failed");
                 }
                 if (length == 16 && uvf::supports_extended({packet.data(), 16}, session_)) {
+                    auto capability = packet;
+                    std::memcpy(capability.data(), "UVFA", 4);
+                    send_control(socket_, capability.data(), 16);
                     extended_until_.store(received + 1'000'000'000, std::memory_order_relaxed);
                 } else if (length == 24 && !std::memcmp(packet.data(), "UVC1", 4) && get32(packet.data() + 4) == 0 &&
                     get64(packet.data() + 8) == session_) {
@@ -795,7 +798,7 @@ class ControlPlane {
                     if (request && (!rate || request->revision > rate->revision || request == rate)) {
                         rate = request;
                         rate_expires = received + stream_rate::lease_ns;
-                        requested_fps_.store(rate->fps, std::memory_order_relaxed);
+                        requested_fps_.store(uint32_t(rate->fps) | (uint32_t(rate->format) << 16), std::memory_order_relaxed);
                         const auto reply = stream_rate::encode(*rate, true);
                         send_control(socket_, reply.data(), reply.size());
                     }
@@ -825,7 +828,7 @@ class ControlPlane {
         stop();
     }
 
-    uint16_t requested_fps() const { return requested_fps_.load(std::memory_order_relaxed); }
+    uint32_t requested_fps() const { return requested_fps_.load(std::memory_order_relaxed); }
 
     void stop() {
         stop_.store(true, std::memory_order_relaxed);
@@ -971,14 +974,23 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
         std::cout << "Pixel format: " << format_name(options.pixel_format) << '\n';
 
         CapturedFrame frame;
-        const bool encoded = options.pixel_format == PixelFormat::rgb565 || options.pixel_format == PixelFormat::jpeg98;
-        frame.format = encoded ? PixelFormat::bgra : options.pixel_format;
+        AdaptivePacing pacing;
+        const bool adaptive = !std::getenv("FRAME_SENDER_STRICT_PACING");
+        auto format = options.pixel_format;
         uvf::Encoder encoder;
         std::optional<PixelFormat> announced;
         uint32_t sequence = 0;
         uint64_t captured = 0, sent_frames = 0, dropped = 0, skipped = 0, datagrams = 0, wire_bytes = 0;
         uint64_t previous_captured = 0, previous_sent = 0, previous_bytes = 0;
-        int64_t report_at = now_ns() + 1'000'000'000;
+        int64_t report_start = now_ns();
+        uint64_t previous_packets = 0;
+        double link_mbps = 1000;
+        if (const char* value = std::getenv("FRAME_SENDER_LINK_MBPS")) {
+            char* end = nullptr;
+            const double speed = std::strtod(value, &end);
+            if (end != value && !*end && std::isfinite(speed) && speed > 0)
+                link_mbps = speed;
+        }
         int64_t next_send = 0, backpressure_until = 0;
         int applied_fps = -1;
         int64_t interval = 0;
@@ -987,6 +999,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
             ++captured;
             ++sequence;
             acquired_at = now_ns();
+            pacing.observe(next_send, acquired_at, interval, adaptive);
             if (stop.load(std::memory_order_relaxed) || control.desired() != std::pair{width, height} ||
                 acquired_at < next_send || acquired_at < backpressure_until) {
                 ++skipped;
@@ -1003,7 +1016,16 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
-            if (const int requested_fps = control.requested_fps(); requested_fps != applied_fps) {
+            const auto request = control.requested_fps();
+            const auto selected = request >> 16 ? PixelFormat(request >> 16) : options.pixel_format;
+            const bool encoded = selected == PixelFormat::rgb565 || selected == PixelFormat::jpeg98;
+            if (format != selected) {
+                format = selected;
+                next_send = 0;
+                pacing = {};
+            }
+            frame.format = encoded ? PixelFormat::bgra : format;
+            if (const int requested_fps = int(request & 65535); requested_fps != applied_fps) {
                 const double fps = requested_fps ? double(requested_fps) : options.fps;
                 interval = options.capture_method == CaptureMethod::gdi ? 0 : frame_interval_ns(fps);
                 capture->set_poll_rate(fps);
@@ -1012,6 +1034,7 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                     std::cout << "Receiver requested a " << requested_fps << " FPS cap.\n";
                 else if (applied_fps > 0)
                     std::cout << "Restored FrameSender's configured FPS.\n";
+                pacing = {};
                 applied_fps = requested_fps;
             }
             if (requested_width != width || requested_height != height) {
@@ -1049,11 +1072,11 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 continue; // The request changed while capture was acquiring this frame.
             }
             const int64_t now = now_ns();
-            next_send = next_gpu_deadline(next_send, acquired_at, interval);
+            next_send = pacing.advance(next_send, acquired_at, interval);
             const auto previous_batch = writer.batch_size();
             auto view = readback.view(frame);
-            if (encoded && control.extended(now)) {
-                view.format = options.pixel_format;
+            if (encoded && ((request >> 16) || control.extended(now))) {
+                view.format = format;
                 view.pixels = encoder.encode(view.pixels, view.width, view.height, uint8_t(view.format));
                 readback.release();
                 if (control.desired() != std::pair{width, height} || stop.load()) {
@@ -1061,10 +1084,10 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                     continue;
                 }
             }
-            if (encoded && announced != view.format) {
+            if (announced != view.format) {
                 announced = view.format;
                 std::cout << "Active transport: " << format_name(view.format)
-                          << (view.format == PixelFormat::bgra ? " (waiting for Receiver capability)" : "") << '\n';
+                          << (encoded && view.format == PixelFormat::bgra ? " (waiting for Receiver capability)" : "") << '\n';
             }
             const auto frame_bytes = view.pixels.size();
             const auto result = writer.write(view, session, frame_sequence);
@@ -1086,19 +1109,28 @@ int frame_sender::run_sender(const Options& options, std::atomic<bool>& stop, Vi
                 const int64_t recovery = std::max<int64_t>(1'000'000, int64_t(frame_bytes * 8));
                 backpressure_until = now + recovery;
                 // Do not retain timing credit across a failed send.
+                pacing = {};
                 next_send = interval ? acquired_at + interval : 0;
             }
 
-            if (now >= report_at) {
-                std::cout << "capture " << (captured - previous_captured) << " fps, sent "
-                          << (sent_frames - previous_sent) << " fps, " << skipped << " paced/skipped, "
+            if (now - report_start >= 1'000'000'000) {
+                const double seconds = double(now - report_start) / 1e9;
+                // The writer already counts 48 UVF1 bytes. Add UDP/IPv4 and Ethernet framing.
+                const double mbps = (double(wire_bytes - previous_bytes) +
+                                     66. * double(datagrams - previous_packets)) * 8e-6 / seconds;
+                std::cout << "capture " << double(captured - previous_captured) / seconds << " fps, sent "
+                          << double(sent_frames - previous_sent) / seconds << " fps, " << skipped << " paced/skipped, "
                           << dropped << " backpressure drops, " << std::fixed << std::setprecision(1)
-                          << double(wire_bytes - previous_bytes) * 8 / 1e6 << " Mbit/s, " << width << 'x'
+                          << mbps << " Mbit/s estimated on wire, " << width << 'x'
                           << height << '\n';
                 previous_captured = captured;
                 previous_sent = sent_frames;
                 previous_bytes = wire_bytes;
-                report_at = now + 1'000'000'000;
+                previous_packets = datagrams;
+                report_start = now;
+                if (mbps >= link_mbps * .95)
+                    std::cout << "Near or above " << link_mbps
+                              << " Mbit/s link budget. Try RGB24, compression or a lower FPS cap.\n";
             }
         }
         stop.store(true, std::memory_order_relaxed);
