@@ -119,6 +119,8 @@ FrameSender supports three Windows capture methods, allowing you to choose the m
 
 **DXGI** is the default capture method.
 
+DXGI keeps the last center crop in the GPU staging texture. When Windows reports a complete set of changes outside that crop, FrameSender reads the same pixels without another GPU copy. Each accepted frame still gets its own presentation timestamp and sequence number. Motion inside the crop, skipped updates, size changes and uncertain change metadata trigger a fresh copy. This optimization does not reduce network bandwidth.
+
 Windows Graphics Capture requires Windows 10 version 2004 or newer and a compatible build. Rotated displays require WGC or GDI.
 
 FrameSender uses standard Windows capture APIs. Content excluded from capture by Windows or individual applications may appear blank or unavailable.
