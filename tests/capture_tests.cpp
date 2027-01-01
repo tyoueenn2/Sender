@@ -1,4 +1,5 @@
 #include "../src/capture_options.hpp"
+#include "../src/crop_damage.hpp"
 #include "../src/readback.hpp"
 #include "../src/frame_notification.hpp"
 #ifndef NOMINMAX
@@ -16,6 +17,22 @@
 void check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+static void test_crop_damage() {
+    using namespace frame_sender;
+    struct Rect { int left, top, right, bottom; };
+    const Crop crop{10, 20, 5, 7};
+    const Rect outside[] = {{2,20,10,27}, {15,20,17,25}, {10,1,15,20}, {10,27,15,30}};
+    check(crop_unchanged<Rect>(crop, outside, sizeof outside), "Edge contact changed crop");
+    check(!crop_unchanged<Rect>(crop, {}, 0), "Missing metadata reused a crop");
+    check(!crop_unchanged<Rect>(crop, outside, sizeof outside + 24), "Move metadata ignored");
+    check(!crop_unchanged<Rect>(crop, outside, sizeof outside - 1), "Invalid metadata length");
+    for (Rect r : {Rect{9,19,11,21}, Rect{14,26,16,28}, Rect{10,20,15,27},
+                   Rect{12,22,13,23}, Rect{0,0,100,100}, Rect{-1,0,1,1}, Rect{0,0,0,1}}) {
+        const Rect dirty[] = {outside[0], r};
+        check(!crop_unchanged<Rect>(crop, dirty, sizeof dirty), "Unsafe crop reuse");
+    }
 }
 
 static void test_gpu_deadlines() {
@@ -95,6 +112,7 @@ int main() {
         check(parse_capture_method("dxgi") == CaptureMethod::dxgi, "DXGI selection failed");
         check(parse_capture_method("wgc") == CaptureMethod::wgc, "WGC selection failed");
         check(parse_capture_method("gdi") == CaptureMethod::gdi, "GDI selection failed");
+        test_crop_damage();
         test_gpu_deadlines();
         for (const auto name : {"", "auto", "DXGI", "printwindow", "gdi ", "unknown"})
             check(!parse_capture_method(name), "Invalid capture method was accepted");

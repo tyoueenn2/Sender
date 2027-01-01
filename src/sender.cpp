@@ -20,6 +20,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #endif
 #include "capture_options.hpp"
+#include "crop_damage.hpp"
 #include "frame_notification.hpp"
 #include "gdi_pacing.hpp"
 #include "frame_wire.hpp"
@@ -277,17 +278,21 @@ class GpuCapture : public Capture {
     }
 
     bool read_crop(ID3D11Texture2D* desktop, CapturedFrame& frame, uint16_t width,
-                   uint16_t height, int64_t capture_ns, GpuReadback& readback) {
+                   uint16_t height, int64_t capture_ns, GpuReadback& readback,
+                   std::span<const RECT> dirty = {}, UINT metadata_bytes = 0) {
         D3D11_TEXTURE2D_DESC source{};
         desktop->GetDesc(&source);
         const auto crop = frame_sender::center_crop(source.Width, source.Height, width, height);
         if (source.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !crop)
             throw std::runtime_error("Desktop surface changed to an unsupported shape or format");
-        if (!staging_ || width != staging_width_ || height != staging_height_)
+        const bool resize = !staging_ || width != staging_width_ || height != staging_height_;
+        if (resize)
             make_staging(width, height);
 
-        const D3D11_BOX box{crop->left, crop->top, 0, crop->left + width, crop->top + height, 1};
-        context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, desktop, 0, &box);
+        if (resize || !frame_sender::crop_unchanged(*crop, dirty, metadata_bytes)) {
+            const D3D11_BOX box{crop->left, crop->top, 0, crop->left + width, crop->top + height, 1};
+            context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, desktop, 0, &box);
+        }
         frame.width = width;
         frame.height = height;
         frame.capture_ns = capture_ns;
@@ -299,6 +304,8 @@ class GpuCapture : public Capture {
 class DesktopCapture : public GpuCapture {
     ComPtr<IDXGIOutputDuplication> duplication_;
     bool protected_content_reported_ = false;
+    bool held_ = false;
+    bool staging_current_ = false;
 
   public:
     explicit DesktopCapture(unsigned output_index) : GpuCapture(output_index) {
@@ -315,6 +322,11 @@ class DesktopCapture : public GpuCapture {
                 "Rotated outputs are not supported; select a landscape output with no rotation");
     }
 
+    ~DesktopCapture() override {
+        if (held_)
+            duplication_->ReleaseFrame();
+    }
+
     bool next(CapturedFrame& frame, GpuReadback& readback, uint16_t width, uint16_t height,
               const std::function<bool()>& allow_readback) override {
         check_monitor();
@@ -322,16 +334,14 @@ class DesktopCapture : public GpuCapture {
             throw std::runtime_error("Requested crop is larger than the selected output");
         DXGI_OUTDUPL_FRAME_INFO information{};
         ComPtr<IDXGIResource> resource;
+        // Release immediately before reacquiring, outside the current frame's send path.
+        if (std::exchange(held_, false))
+            checked(duplication_->ReleaseFrame(), "ReleaseFrame");
         HRESULT hr = duplication_->AcquireNextFrame(16, &information, &resource);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
             return false;
         checked(hr, "AcquireNextFrame");
-        struct Release {
-            IDXGIOutputDuplication* value;
-            ~Release() {
-                value->ReleaseFrame();
-            }
-        } release{duplication_.Get()};
+        held_ = true;
 
         if (information.ProtectedContentMaskedOut && !protected_content_reported_) {
             std::cerr
@@ -340,12 +350,27 @@ class DesktopCapture : public GpuCapture {
         }
 
         // Pointer-only updates do not change the captured pixels.
-        if (!information.LastPresentTime.QuadPart || !allow_readback())
+        if (!information.LastPresentTime.QuadPart)
             return false;
+        // A paced-out desktop update advances DXGI's base without updating staging.
+        const bool current = std::exchange(staging_current_, false);
+        if (!allow_readback())
+            return false;
+        RECT rectangles[64];
+        UINT bytes = 0;
+        std::span<const RECT> dirty;
+        if (current && !information.ProtectedContentMaskedOut && information.AccumulatedFrames == 1 &&
+            information.TotalMetadataBufferSize && information.TotalMetadataBufferSize <= sizeof(rectangles) &&
+            duplication_->GetFrameDirtyRects(sizeof(rectangles), rectangles, &bytes) == S_OK &&
+            bytes <= sizeof(rectangles) && bytes % sizeof(RECT) == 0)
+            dirty = {rectangles, bytes / sizeof(RECT)};
         ComPtr<ID3D11Texture2D> desktop;
         checked(resource.As(&desktop), "Query desktop texture");
-        return read_crop(desktop.Get(), frame, width, height,
-                         qpc_to_ns(information.LastPresentTime.QuadPart), readback);
+        const bool ok = read_crop(desktop.Get(), frame, width, height,
+                                  qpc_to_ns(information.LastPresentTime.QuadPart), readback,
+                                  dirty, information.TotalMetadataBufferSize);
+        staging_current_ = ok && !information.ProtectedContentMaskedOut;
+        return ok;
     }
 };
 
