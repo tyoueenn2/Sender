@@ -21,7 +21,8 @@ static void check(bool ok, const char* detail) {
     if (!ok) throw std::runtime_error(detail);
 }
 
-static void run(ID3D11Device* device, ID3D11DeviceContext* ctx, int width, int repetitions, PixelFormat format = PixelFormat::bgra) {
+static void run(ID3D11Device* device, ID3D11DeviceContext* ctx, int width, int repetitions,
+                PixelFormat format = PixelFormat::bgra, bool low_latency = false) {
     // A centered subregion, distinct textures and a nonzero origin like both GPU backends.
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = desc.Height = width + 64;
@@ -93,7 +94,7 @@ static void run(ID3D11Device* device, ID3D11DeviceContext* ctx, int width, int r
         const auto mapped = Clock::now();
         GpuReadback readback;
         if (direct) {
-            check(SUCCEEDED(readback.map(ctx, staging.Get(), scratch)), "map");
+            check(SUCCEEDED(readback.map(ctx, staging.Get(), scratch, low_latency)), "map");
         } else {
             D3D11_MAPPED_SUBRESOURCE m{};
             check(SUCCEEDED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)), "map");
@@ -125,7 +126,8 @@ static void run(ID3D11Device* device, ID3D11DeviceContext* ctx, int width, int r
         return v[(v.size() * p - 1) / 100];
     };
     for (int i : {0,1}) {
-        std::printf("%d,%u,%s,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",width,pitch,i?"direct":"copy",repetitions,
+        const char* method = i ? (low_latency ? "direct-low-latency" : "direct") : "copy";
+        std::printf("%d,%u,%s,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",width,pitch,method,repetitions,
                     percentile(prep[i],50),percentile(submit[i],50),percentile(submit[i],95),
                     percentile(arrival[i],50),percentile(arrival[i],95));
         std::fflush(stdout);
@@ -151,8 +153,9 @@ int main(int argc,char** argv) {
     check(device.Get()!=nullptr, "no D3D11");
     std::puts("width,pitch,method,frames,map_to_ready_p50_us,submit_p50_us,submit_p95_us,arrival_p50_us,arrival_p95_us");
     if (verify) {
-        for (auto format : {PixelFormat::bgra, PixelFormat::rgb24})
-            for (int width : {64, 65}) run(device.Get(), context.Get(), width, 4, format);
+        for (bool low_latency : {false, true})
+            for (auto format : {PixelFormat::bgra, PixelFormat::rgb24})
+                for (int width : {64, 65}) run(device.Get(), context.Get(), width, 4, format, low_latency);
     } else {
         const int repeats = argc > 1 ? std::atoi(argv[1]) : 300;
         check(repeats > 0 && repeats <= 10000, "expected 1 to 10000 repetitions");
