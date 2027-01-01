@@ -250,6 +250,7 @@ class GpuCapture : public Capture {
     ComPtr<ID3D11Texture2D> staging_;
     uint16_t staging_width_ = 0;
     uint16_t staging_height_ = 0;
+    bool low_latency_ = false;
 
     explicit GpuCapture(unsigned output_index) : Capture(output_index) {
         constexpr D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
@@ -289,14 +290,15 @@ class GpuCapture : public Capture {
         if (resize)
             make_staging(width, height);
 
-        if (resize || !frame_sender::crop_unchanged(*crop, dirty, metadata_bytes)) {
+        const bool copy = resize || !frame_sender::crop_unchanged(*crop, dirty, metadata_bytes);
+        if (copy) {
             const D3D11_BOX box{crop->left, crop->top, 0, crop->left + width, crop->top + height, 1};
             context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, desktop, 0, &box);
         }
         frame.width = width;
         frame.height = height;
         frame.capture_ns = capture_ns;
-        checked(readback.map(context_.Get(), staging_.Get(), frame), "Map center crop");
+        checked(readback.map(context_.Get(), staging_.Get(), frame, copy && low_latency_), "Map center crop");
         return true;
     }
 };
@@ -309,6 +311,10 @@ class DesktopCapture : public GpuCapture {
 
   public:
     explicit DesktopCapture(unsigned output_index) : GpuCapture(output_index) {
+        const char* mode = std::getenv("FRAME_SENDER_LOW_LATENCY");
+        low_latency_ = mode && std::string_view(mode) == "1";
+        if (low_latency_)
+            std::cout << "DXGI low-latency readback enabled (higher CPU use).\n";
         ComPtr<IDXGIOutput1> output1;
         checked(choice_.output.As(&output1), "Query IDXGIOutput1");
         checked(output1->DuplicateOutput(device_.Get(), &duplication_), "DuplicateOutput");

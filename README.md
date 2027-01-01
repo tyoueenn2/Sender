@@ -121,6 +121,10 @@ FrameSender supports three Windows capture methods, allowing you to choose the m
 
 DXGI keeps the last center crop in the GPU staging texture. When Windows reports a complete set of changes outside that crop, FrameSender reads the same pixels without another GPU copy. Each accepted frame still gets its own presentation timestamp and sequence number. Motion inside the crop, skipped updates, size changes and uncertain change metadata trigger a fresh copy. This optimization does not reduce network bandwidth.
 
+For an optional lower-latency DXGI readback, set `FRAME_SENDER_LOW_LATENCY=1` before launching the CLI or GUI. In PowerShell, run `$env:FRAME_SENDER_LOW_LATENCY = '1'` and then launch FrameSender from that shell. Set it to `'0'` and restart to restore the default.
+
+This mode submits a changed crop immediately and checks for completion with a 1.8 ms polling budget. If the GPU is still busy, it waits for the same crop. It never adds a buffered frame. Polling costs CPU time and battery power, especially at high frame rates. Compare capture age, frame rate and CPU usage under your normal workload before keeping it enabled. Unchanged crops, WGC and GDI use their usual paths.
+
 Windows Graphics Capture requires Windows 10 version 2004 or newer and a compatible build. Rotated displays require WGC or GDI.
 
 FrameSender uses standard Windows capture APIs. Content excluded from capture by Windows or individual applications may appear blank or unavailable.
